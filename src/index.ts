@@ -1,4 +1,9 @@
-export type { DecodeMode, DecodeOptions } from './policy.js';
+export {
+  DecodeLimitError,
+  type BodyDecodeOptions,
+  type DecodeMode,
+  type DecodeOptions,
+} from './policy.js';
 export type { LettercoderInput } from './input.js';
 export type { BodyDecoder } from './stream.js';
 export { createQuotedPrintableDecoder } from './qp.js';

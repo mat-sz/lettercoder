@@ -27,6 +27,7 @@ function stream(decoder: BodyDecoder, input: string, split: number) {
 describe('Base64 recovery', () => {
   it.each([
     ['SGVs!!!!bG8=', 'Hello'],
+    ['SGVsbG8!', 'Hello'],
     ['S#G V!s bG8', 'Hello'],
     ['YQ', 'a'],
     ['YWI', 'ab'],
@@ -56,6 +57,8 @@ describe('Base64 recovery', () => {
 
   it.each([
     '!!!!',
+    'QU!D',
+    'AA==AAAA',
     'YR==',
     'YWJ=',
     'YR',

@@ -35,6 +35,16 @@ test('browser bundle of the installed package', async t => {
         const input = new TextEncoder().encode('!SGVs bG8=!!').subarray(1, -2);
         const qp = lib.createQuotedPrintableDecoder();
         const blob = new Blob([qp.write('caf=C'), qp.write('3=A9='), qp.end()]);
+        for (const raw of ['SGVsbG8!', new TextEncoder().encode('SGVsbG8!')]) {
+          if (lib.decodeBase64(raw, 'utf-8') !== 'Hello')
+            throw new Error('Inconsistent Base64 recovery');
+          try {
+            lib.decodeBase64(raw, { maxDecodedBytes: 4 });
+            throw new Error('Expected a decoded size error');
+          } catch (error) {
+            if (!(error instanceof lib.DecodeLimitError)) throw error;
+          }
+        }
         const unsafe = '=?utf-8?Q?=0D=0A?=';
         return {
           length: lib.base64DecodedLength(input),

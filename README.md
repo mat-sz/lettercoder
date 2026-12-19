@@ -107,6 +107,32 @@ new TextDecoder().decode(bytes); // Hello
 
 `base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
 
+### Limiting decoded attachments
+
+Pass `maxDecodedBytes` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use a nonnegative safe integer. The default is unlimited. An oversized body throws `DecodeLimitError` (a `RangeError`) with the configured `maximum`. The decoders check the size before allocating an oversized output buffer.
+
+```ts
+import { decodeTransferEncoding, DecodeLimitError } from 'lettercoder';
+
+let remaining = 1024;
+for (const part of ['YQ==', 'YmM=']) {
+  try {
+    const bytes = decodeTransferEncoding(part, 'base64', {
+      maxDecodedBytes: remaining,
+    });
+    remaining -= bytes.byteLength;
+  } catch (error) {
+    if (!(error instanceof DecodeLimitError)) throw error;
+    console.warn('Attachment exceeds remaining budget', error.maximum);
+    break;
+  }
+}
+```
+
+The limit counts bytes after transfer decoding and before charset conversion, including when you request text. For example, `=FC` is one transfer-decoded byte in ISO-8859-1, and its text representation `ü` takes two bytes in UTF-8. Apply any final text-size policy separately. Identity transfers count the input length in bytes for byte arrays or UTF-16 code units for strings.
+
+Each streaming decoder shares one limit across `write()` and `end()`. Soft line breaks and discarded transport padding consume no budget. A limit error closes the stream. Bound the raw input size separately to limit the cost of scanning encoded data.
+
 ### Streaming bodies
 
 Use `createBase64Decoder()` or `createQuotedPrintableDecoder()` to decode a body in chunks. Both expose the same `BodyDecoder` interface and accept strings and byte views, even in the same stream.

@@ -1,4 +1,10 @@
-import { decodeMode, type DecodeMode, type DecodeOptions } from './policy.js';
+import {
+  decodedLimit,
+  DecodeLimitError,
+  decodeMode,
+  type DecodeMode,
+  type BodyDecodeOptions,
+} from './policy.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
 import { codeAt, type LettercoderInput } from './input.js';
 
@@ -34,34 +40,90 @@ export function decodeQBytes(input: string): Uint8Array<ArrayBuffer> {
   return written === bytes.length ? bytes : bytes.subarray(0, written);
 }
 
+// A zero-length destination skips all stores while keeping the same scan.
+const countOnly = new Uint8Array(0);
+
+function pendingLength(equals: boolean, firstHex: number) {
+  return equals ? 1 : firstHex >= 0 ? 2 : 0;
+}
+
 class QuotedPrintableState {
   private readonly strict: boolean;
 
-  constructor(mode: DecodeMode) {
+  constructor(
+    mode: DecodeMode,
+    private readonly maximum = Infinity
+  ) {
     this.strict = mode === 'strict';
   }
 
   // Retain only undecided input between chunks: a literal '=' or '=H',
   // trailing transport whitespace and a possible CR before LF.
   private tail?: Uint8Array<ArrayBuffer>;
+  private emitted = 0;
   private length = 0;
   private equals = false;
   private firstHex = -1;
   private cr = false;
 
   decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
-    let { equals, firstHex, cr } = this;
-    let written = this.length;
-    let contentEnd = equals ? 1 : firstHex >= 0 ? 2 : 0;
-    const capacity = written + input.length;
+    const remaining = this.maximum - this.emitted;
+    const upperBound = this.length + input.length;
+    let capacity = upperBound;
+    if (capacity > remaining) {
+      // Measure with the same state machine before allocating. A long run
+      // of undecided padding needs only a count beyond the remaining budget.
+      const size = this.scan(input, final, remaining, countOnly);
+      capacity = final ? size.ready : Math.min(size.written, remaining);
+    }
     let bytes = this.tail;
     if (!bytes || capacity > bytes.length) {
       // Grow geometrically for long runs of spaces split across many chunks.
-      bytes = new Uint8Array(Math.max(capacity, written * 2));
-      if (this.tail) bytes.set(this.tail.subarray(0, written));
+      bytes = new Uint8Array(
+        Math.min(remaining, Math.max(capacity, this.length * 2))
+      );
+      if (this.tail) bytes.set(this.tail.subarray(0, this.length));
     }
 
+    const { ready, written, cr, equals, firstHex } = this.scan(
+      input,
+      final,
+      Math.min(remaining, upperBound),
+      bytes
+    );
+    if (final) return bytes.subarray(0, ready);
+
+    this.emitted += ready;
+    this.cr = cr;
+    this.equals = equals;
+    this.firstHex = firstHex;
+    this.length = written - ready;
+    if (ready === 0 && bytes.length <= this.length * 2) {
+      this.tail = bytes;
+      return new Uint8Array(0);
+    }
+    this.tail = this.length ? bytes.slice(ready, written) : undefined;
+    return ready === bytes.length ? bytes : bytes.subarray(0, ready);
+  }
+
+  private scan(
+    input: LettercoderInput,
+    final: boolean,
+    remaining: number,
+    bytes: Uint8Array
+  ) {
+    let { equals, firstHex, cr } = this;
+    let written = this.length;
+    let contentEnd = pendingLength(equals, firstHex);
+
     for (let i = 0; i < input.length; i++) {
+      // A pending "=" or "=H" can still collapse into a single byte or
+      // disappear at a soft break. Charge only irrevocable content.
+      if (
+        contentEnd > remaining &&
+        contentEnd - pendingLength(equals, firstHex) > remaining
+      )
+        throw new DecodeLimitError(this.maximum);
       const code = codeAt(input, i);
       if (code > 255)
         throw new RangeError(
@@ -76,8 +138,12 @@ class QuotedPrintableState {
         if (equals) {
           written--; // A literal '=', never an encoded '=3D', marks a soft break.
         } else {
-          if (cr) bytes[written++] = CHAR_CR;
-          bytes[written++] = CHAR_LF;
+          if (cr) {
+            if (written < bytes.length) bytes[written] = CHAR_CR;
+            written++;
+          }
+          if (written < bytes.length) bytes[written] = CHAR_LF;
+          written++;
         }
         cr = equals = false;
         firstHex = -1;
@@ -93,7 +159,8 @@ class QuotedPrintableState {
         firstHex = -1;
       }
       if (code === CHAR_CR) {
-        bytes[written++] = code;
+        if (written < bytes.length) bytes[written] = code;
+        written++;
         cr = true;
         continue;
       }
@@ -101,7 +168,8 @@ class QuotedPrintableState {
       if (firstHex >= 0) {
         const low = HEX_DIGITS[code];
         if (low >= 0) {
-          bytes[written - 2] = (firstHex << 4) | low;
+          if (written - 2 < bytes.length)
+            bytes[written - 2] = (firstHex << 4) | low;
           firstHex = -1;
           contentEnd = --written;
           continue;
@@ -109,7 +177,8 @@ class QuotedPrintableState {
         firstHex = -1;
       }
       if (code === CHAR_SPACE || code === CHAR_TAB) {
-        bytes[written++] = code;
+        if (written < bytes.length) bytes[written] = code;
+        written++;
         continue;
       }
       if (this.strict && (code < 32 || code > 126))
@@ -121,39 +190,35 @@ class QuotedPrintableState {
           throw new SyntaxError('Invalid quoted-printable escape');
       }
       equals = code === CHAR_EQUALS;
-      bytes[written++] = code;
+      if (written < bytes.length) bytes[written] = code;
+      written++;
       contentEnd = written;
     }
 
-    if (final) {
-      if (this.strict && (equals || firstHex >= 0))
-        throw new SyntaxError('Incomplete quoted-printable escape');
-      return bytes.subarray(0, cr ? written : contentEnd);
-    }
-
-    const ready = contentEnd - (equals ? 1 : firstHex >= 0 ? 2 : 0);
-    this.cr = cr;
-    this.equals = equals;
-    this.firstHex = firstHex;
-    this.length = written - ready;
-    if (ready === 0 && bytes.length <= this.length * 2) {
-      this.tail = bytes;
-      return new Uint8Array(0);
-    }
-    this.tail = this.length ? bytes.slice(ready, written) : undefined;
-    return ready === bytes.length ? bytes : bytes.subarray(0, ready);
+    if (final && this.strict && (equals || firstHex >= 0))
+      throw new SyntaxError('Incomplete quoted-printable escape');
+    const ready = final
+      ? cr
+        ? written
+        : contentEnd
+      : contentEnd - pendingLength(equals, firstHex);
+    if (ready > remaining) throw new DecodeLimitError(this.maximum);
+    return { ready, written, cr, equals, firstHex };
   }
 }
 
 export function decodeQuotedPrintableBytes(
   input: LettercoderInput,
-  mode: DecodeMode
+  mode: DecodeMode,
+  maximum = Infinity
 ): Uint8Array<ArrayBuffer> {
-  return new QuotedPrintableState(mode).decode(input, true);
+  return new QuotedPrintableState(mode, maximum).decode(input, true);
 }
 
 export function createQuotedPrintableDecoder(
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): BodyDecoder {
-  return bodyDecoder(new QuotedPrintableState(decodeMode(options)));
+  return bodyDecoder(
+    new QuotedPrintableState(decodeMode(options), decodedLimit(options))
+  );
 }

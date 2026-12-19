@@ -1,4 +1,11 @@
-import { decodeMode, type DecodeMode, type DecodeOptions } from './policy.js';
+import {
+  decodedLimit,
+  DecodeLimitError,
+  decodeMode,
+  type DecodeMode,
+  type DecodeOptions,
+  type BodyDecodeOptions,
+} from './policy.js';
 import { codeAt, type LettercoderInput } from './input.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
 
@@ -13,12 +20,19 @@ function isWhitespace(code: number) {
   return code === 32 || (code >= 9 && code <= 13);
 }
 
-function countDigits(input: LettercoderInput, permissive: boolean) {
+function countDigits(
+  input: LettercoderInput,
+  permissive: boolean,
+  maximum = Infinity,
+  maxDigits = Infinity
+) {
   let count = 0;
   for (let i = 0; i < input.length; i++) {
     const code = codeAt(input, i);
     if (code === 61) break;
-    if (permissive ? digits[code] >= 0 : !isWhitespace(code)) count++;
+    if (permissive ? digits[code] >= 0 : !isWhitespace(code)) {
+      if (++count > maxDigits) throw new DecodeLimitError(maximum);
+    }
   }
   return count;
 }
@@ -50,10 +64,14 @@ export function isBase64Word(value: string): boolean {
 class Base64State {
   private readonly permissive: boolean;
 
-  constructor(mode: DecodeMode) {
+  constructor(
+    mode: DecodeMode,
+    private readonly maximum = Infinity
+  ) {
     this.permissive = mode === 'permissive';
   }
 
+  private emitted = 0;
   private pending = 0;
   private bits = 0;
   private padding = 0;
@@ -62,9 +80,16 @@ class Base64State {
 
   decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
     let { pending, bits, padding } = this;
-    const output = new Uint8Array(
-      Math.floor((countDigits(input, this.permissive) * 6 + bits) / 8)
+    // Include residual bits from the previous write. Stop at the first
+    // digit that would complete one byte beyond the budget.
+    const availableBits = (this.maximum - this.emitted) * 8 + 7 - bits;
+    const count = countDigits(
+      input,
+      this.permissive,
+      this.maximum,
+      Math.floor(availableBits / 6)
     );
+    const output = new Uint8Array(Math.floor((count * 6 + bits) / 8));
     let written = 0;
     for (let i = 0; i < input.length; i++) {
       const code = codeAt(input, i);
@@ -110,6 +135,7 @@ class Base64State {
       )
         throw new SyntaxError('Invalid Base64 padding');
     }
+    this.emitted += written;
     this.pending = pending;
     this.bits = bits;
     this.padding = padding;
@@ -117,16 +143,22 @@ class Base64State {
   }
 }
 
-export function createBase64Decoder(options?: DecodeOptions): BodyDecoder {
-  return bodyDecoder(new Base64State(decodeMode(options)));
+export function createBase64Decoder(options?: BodyDecodeOptions): BodyDecoder {
+  return bodyDecoder(
+    new Base64State(decodeMode(options), decodedLimit(options))
+  );
 }
 
 export function decodeBase64Bytes(
   raw: LettercoderInput,
-  mode: DecodeMode = 'permissive'
+  mode: DecodeMode = 'permissive',
+  maximum = Infinity
 ): Uint8Array<ArrayBuffer> {
   if (
+    // Native decoding may allocate from the raw input size. Use the same
+    // counting decoder as byte input if the upper bound exceeds the limit.
     typeof raw === 'string' &&
+    Math.floor((raw.length * 3) / 4) <= maximum &&
     'fromBase64' in Uint8Array &&
     typeof Uint8Array.fromBase64 === 'function'
   ) {
@@ -137,5 +169,5 @@ export function decodeBase64Bytes(
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return new Base64State(mode).decode(raw, true);
+  return new Base64State(mode, maximum).decode(raw, true);
 }

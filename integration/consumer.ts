@@ -6,6 +6,8 @@ import {
   decodeMimeWords,
   decodeQuotedPrintable,
   decodeTransferEncoding,
+  DecodeLimitError,
+  type BodyDecodeOptions,
   type BodyDecoder,
   type DecodeOptions,
 } from 'lettercoder';
@@ -38,3 +40,12 @@ if (
 
 if (decodeMimeWords('=?utf-8?Q?caf?= =?utf-8?B?w6k=?=') !== 'café')
   throw new Error('Failed to decode adjacent MIME words');
+
+const budget: BodyDecodeOptions = { ...strict, maxDecodedBytes: 1 };
+if (decodeBase64(view, budget)[0] !== 97) throw new Error('Expected one byte');
+try {
+  decodeTransferEncoding('=61=62', 'quoted-printable', budget);
+  throw new Error('Expected the transfer limit to be enforced');
+} catch (error) {
+  if (!(error instanceof DecodeLimitError) || error.maximum !== 1) throw error;
+}

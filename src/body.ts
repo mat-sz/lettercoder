@@ -1,4 +1,9 @@
-import { decodeMode, type DecodeOptions } from './policy.js';
+import {
+  decodedLimit,
+  DecodeLimitError,
+  decodeMode,
+  type BodyDecodeOptions,
+} from './policy.js';
 import type { LettercoderInput } from './input.js';
 import { decodeBase64Bytes } from './base64.js';
 import { decodeQuotedPrintableBytes } from './qp.js';
@@ -10,30 +15,34 @@ import { decodeText } from './text.js';
  */
 export function decodeBase64(
   input: LettercoderInput,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeBase64(
   input: LettercoderInput,
   encoding: undefined,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeBase64(
   input: LettercoderInput,
   encoding: string,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): string;
 export function decodeBase64(
   input: LettercoderInput,
   encoding?: string,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer> | string;
 export function decodeBase64(
   input: LettercoderInput,
-  encoding?: string | DecodeOptions,
-  options?: DecodeOptions
+  encoding?: string | BodyDecodeOptions,
+  options?: BodyDecodeOptions
 ) {
   const policy = typeof encoding === 'object' ? encoding : options;
-  const bytes = decodeBase64Bytes(input, decodeMode(policy));
+  const bytes = decodeBase64Bytes(
+    input,
+    decodeMode(policy),
+    decodedLimit(policy)
+  );
   return typeof encoding === 'string'
     ? decodeText(bytes, encoding, policy)
     : bytes;
@@ -45,30 +54,34 @@ export function decodeBase64(
  */
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding: undefined,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding: string,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): string;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding?: string,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): string | Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding?: string | DecodeOptions,
-  options?: DecodeOptions
+  encoding?: string | BodyDecodeOptions,
+  options?: BodyDecodeOptions
 ) {
   const policy = typeof encoding === 'object' ? encoding : options;
-  const bytes = decodeQuotedPrintableBytes(input, decodeMode(policy));
+  const bytes = decodeQuotedPrintableBytes(
+    input,
+    decodeMode(policy),
+    decodedLimit(policy)
+  );
   if (typeof encoding === 'string') return decodeText(bytes, encoding, policy);
   // A small byte result should not retain the entire input-sized buffer.
   return bytes.length === bytes.buffer.byteLength ? bytes : bytes.slice();
@@ -93,7 +106,7 @@ type TransferResult<Input, Label> = Label extends 'base64' | 'quoted-printable'
 export function decodeTransferEncoding<T extends LettercoderInput>(
   input: T,
   transferEncoding?: undefined,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): T;
 export function decodeTransferEncoding<
   T extends LettercoderInput,
@@ -101,24 +114,27 @@ export function decodeTransferEncoding<
 >(
   input: T,
   transferEncoding: E,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): TransferResult<T, NormalizeLabel<E>>;
 export function decodeTransferEncoding<T extends LettercoderInput>(
   input: T,
   transferEncoding?: string,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): T | Uint8Array<ArrayBuffer>;
 export function decodeTransferEncoding(
   input: LettercoderInput,
   transferEncoding?: string,
-  options?: DecodeOptions
+  options?: BodyDecodeOptions
 ): LettercoderInput {
   switch (transferEncoding?.trim().toLowerCase()) {
     case 'base64':
       return decodeBase64(input, options);
     case 'quoted-printable':
       return decodeQuotedPrintable(input, options);
-    default:
+    default: {
+      const maximum = decodedLimit(options);
+      if (input.length > maximum) throw new DecodeLimitError(maximum);
       return input;
+    }
   }
 }
