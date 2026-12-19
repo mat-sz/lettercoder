@@ -1,78 +1,99 @@
-import { toByteArray } from 'base64-js';
+import { decodeBase64 } from './base64.js';
 import { decodeQAndQP } from './qp.js';
+import { decodeText } from './text.js';
 
-/**
- * Decodes strings containing multiple MIME words (RFC 2047).
- * @param input
- */
-export function decodeMimeWords(input: string): string {
-  const atoms = input.replace(/\s+/g, ' ').split(' ');
-  let output = '';
-  let wasMimeWord = false;
+export interface MimeWordOptions {
+  /** Try this charset for unsupported labels. By default the word is preserved. */
+  fallbackEncoding?: string;
+  /** Accept encoded words beyond the RFC 2047 limit of 75 characters. */
+  allowOverlongWords?: boolean;
+}
 
-  for (let atom of atoms) {
-    if (isMimeWord(atom)) {
-      if (!wasMimeWord && output !== '') {
-        output += ' ';
-      }
-      output += decodeMimeWord(atom);
+const MIME_WORD = /^=\?([^?]+)\?([bq])\?([^?]+)\?=$/i;
+const CHARSET =
+  /^([a-z0-9!#$%&'+^_`{|}~-]+)(?:\*[a-z]{1,8}(?:-[a-z0-9]{1,8})*)?$/i;
 
-      wasMimeWord = true;
-    } else {
-      if (output !== '') {
-        output += ' ' + atom.trim();
-      } else {
-        output += atom.trim();
-      }
-
-      wasMimeWord = false;
-    }
+function parseMimeWord(input: string, options?: MimeWordOptions) {
+  if (input.length > 75 && !options?.allowOverlongWords) {
+    return;
   }
 
-  return output.trim();
+  const match = MIME_WORD.exec(input);
+  if (!match) {
+    return;
+  }
+
+  const [, label, type, value] = match;
+  const charset = CHARSET.exec(label)?.[1];
+  if (!charset) {
+    return;
+  }
+
+  const isBase64 = type.toLowerCase() === 'b';
+  if (isBase64) {
+    if (value.length % 4 !== 0 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(value)) {
+      return;
+    }
+  } else if (!/^[!-~]+$/.test(value) || /=(?![0-9a-f]{2})/i.test(value)) {
+    return;
+  }
+
+  return { charset, isBase64, value };
 }
 
 export function isMimeWord(input: string): boolean {
-  if (!input.startsWith('=?') || !input.endsWith('?=') || input.includes(' ')) {
-    return false;
-  }
-
-  const split = input.split('?');
-  if (split.length !== 5) {
-    return false;
-  }
-
-  const type = split[2].toLowerCase();
-  return type === 'q' || type === 'b';
+  return parseMimeWord(input) !== undefined;
 }
 
-/**
- * Decodes one MIME word (RFC 2047). Note: if an input contains more than one RFC 822 atom (i.e. input contains spaces) no decoding will be performed, use decodeMimeWords instead.
- * @param input
- */
-export function decodeMimeWord(input: string): string {
-  if (!isMimeWord(input)) {
-    return input;
+function tryDecodeMimeWord(
+  input: string,
+  options?: MimeWordOptions
+): string | undefined {
+  const word = parseMimeWord(input, options);
+  if (!word) {
+    return;
   }
 
-  let [encoding, type, value] = input.split('?').slice(1, 4);
-
-  // Remove language tag.
-  encoding = encoding.split('*')[0].toLowerCase();
-  type = type.toLowerCase();
-
-  switch (type) {
-    case 'b':
-      const bytes = toByteArray(value);
-      if (bytes) {
-        const decoder = new TextDecoder(encoding);
-        return decoder.decode(bytes);
-      } else {
-        return input;
-      }
-    case 'q':
-      return decodeQAndQP(value, encoding, true);
-    default:
-      return input;
+  try {
+    const bytes = word.isBase64
+      ? decodeBase64(word.value)
+      : decodeQAndQP(word.value, undefined, true);
+    return decodeText(bytes, word.charset, {
+      fallbackEncoding: options?.fallbackEncoding,
+      fatal: true,
+    });
+  } catch {
+    return undefined;
   }
+}
+
+export function decodeMimeWord(
+  input: string,
+  options?: MimeWordOptions
+): string {
+  return tryDecodeMimeWord(input, options) ?? input;
+}
+
+export function decodeMimeWords(
+  input: string,
+  options?: MimeWordOptions
+): string {
+  const normalized = input.replace(/\s+/g, ' ');
+  if (!normalized.includes('=?')) {
+    return normalized.trim();
+  }
+  const atoms = normalized.split(' ');
+  let output = '';
+  let wasMimeWord = false;
+
+  for (const atom of atoms) {
+    const decoded = tryDecodeMimeWord(atom, options);
+    if (output !== '' && (!wasMimeWord || decoded === undefined)) {
+      output += ' ';
+    }
+    output += decoded ?? atom;
+    wasMimeWord = decoded !== undefined;
+  }
+
+  return output.trim();
 }

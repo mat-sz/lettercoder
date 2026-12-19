@@ -1,3 +1,5 @@
+import { decodeText } from './text.js';
+
 const CHAR_SPACE = 0x20;
 
 export function decodeQAndQP(
@@ -60,8 +62,7 @@ export function decodeQAndQP(
 
   const typedArray = Uint8Array.from(bytes);
   if (encoding) {
-    const decoder = new TextDecoder(encoding);
-    return decoder.decode(typedArray);
+    return decodeText(typedArray, encoding);
   } else {
     return typedArray;
   }
