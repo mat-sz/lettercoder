@@ -4,14 +4,14 @@ describe('quoted-printable transport padding', () => {
   it.each([
     ['hello= \t\r\nworld', 'helloworld'],
     ['hello=\t \nworld', 'helloworld'],
-    ['hello \t\r\nworld', 'hello\nworld'],
+    ['hello \t\r\nworld', 'hello\r\nworld'],
     ['hello\t \nworld \t', 'hello\nworld'],
-    [' \t\r\n\t\n', '\n\n'],
+    [' \t\r\n\t\n', '\r\n\n'],
     ['a \t= \t\r\n b\tc', 'a \t b\tc'],
-    ['=20=09 \t\r\n=20=09\t', ' \t\n \t'],
-    ['=3D \t\r\n=3D= \t\r\nx', '=\n=x'],
+    ['=20=09 \t\r\n=20=09\t', ' \t\r\n \t'],
+    ['=3D \t\r\n=3D= \t\r\nx', '=\r\n=x'],
     ['=C3= \t\r\n=A9', 'é'],
-    ['=00= \n=00\t\r\n', '\0\0\n'],
+    ['=00= \n=00\t\r\n', '\0\0\r\n'],
     ['end= \t', 'end='],
     ['= \t\r\n=\t\n', ''],
   ])('decodes %j in text and byte modes', (input, expected) => {
@@ -19,6 +19,27 @@ describe('quoted-printable transport padding', () => {
     expect(decodeQuotedPrintable(input)).toEqual(
       new TextEncoder().encode(expected)
     );
+  });
+});
+
+describe('quoted-printable line endings', () => {
+  it.each(['=', 'hello=', 'hello\r\n=', 'a\rb\r', 'a=\rb', 'a\r\nb\nc\r'])(
+    'preserves literal input %j in byte and text modes',
+    input => {
+      expect(decodeQuotedPrintable(input)).toEqual(
+        new TextEncoder().encode(input)
+      );
+      expect(decodeQuotedPrintable(input, 'utf-8')).toBe(input);
+    }
+  );
+
+  it('only removes soft breaks, preserving encoded and hard line endings', () => {
+    const input = 'a=\r\nb=\nc=0D=0A=3D\r\nd=';
+    const expected = 'abc\r\n=\r\nd=';
+    expect(decodeQuotedPrintable(input)).toEqual(
+      new TextEncoder().encode(expected)
+    );
+    expect(decodeQuotedPrintable(input, 'utf-8')).toBe(expected);
   });
 });
 

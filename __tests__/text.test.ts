@@ -54,10 +54,6 @@ describe('charset fallback', () => {
     expect(decodeMimeWords(word, options)).toBe(word);
     expect(decodeMimeWords(word, { allowOverlongWords: true })).toBe(value);
   });
-
-  it('normalizes whitespace in plain headers', () => {
-    expect(decodeMimeWords('  hello\r\n\tworld  ')).toBe('hello world');
-  });
 });
 
 describe('charset decoder cache', () => {

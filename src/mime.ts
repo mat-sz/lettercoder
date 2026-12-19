@@ -92,29 +92,35 @@ export function decodeMimeWord(
   return tryDecodeMimeWord(input, options) ?? input;
 }
 
+// Accept folded whitespace with either CRLF or LF, followed by space or tab.
+const LINEAR_WHITESPACE = /^(?:\r?\n)?[ \t]+(?:\r?\n[ \t]+)*$/;
+
 export function decodeMimeWords(
   input: string,
   options?: MimeWordOptions
 ): string {
   if (!input.includes('=?')) {
-    return input.replace(/\s+/g, ' ').trim();
+    return input;
   }
 
   const atoms = /\S+/g;
   let output = '';
-  let wasMimeWord = false;
+  let lastDecodedEnd = 0;
   let match;
   while ((match = atoms.exec(input))) {
     const atom = match[0];
-    const decoded = atom.startsWith('=?')
-      ? tryDecodeMimeWord(atom, options)
-      : undefined;
-    if (output !== '' && (!wasMimeWord || decoded === undefined)) {
-      output += ' ';
+    if (!atom.startsWith('=?')) continue;
+    const decoded = tryDecodeMimeWord(atom, options);
+    if (decoded === undefined) continue;
+
+    // Omit only the separator between two successfully decoded words.
+    const gap = input.slice(lastDecodedEnd, match.index);
+    if (lastDecodedEnd === 0 || !LINEAR_WHITESPACE.test(gap)) {
+      output += gap;
     }
-    output += decoded ?? atom;
-    wasMimeWord = decoded !== undefined;
+    output += decoded;
+    lastDecodedEnd = atoms.lastIndex;
   }
 
-  return output.trim();
+  return output + input.slice(lastDecodedEnd);
 }

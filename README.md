@@ -22,6 +22,8 @@ The following RFCs are supported by lettercoder:
 
 ### String with mixed MIME words and regular words (RFC 2047)
 
+`decodeMimeWords` preserves whitespace in plain text and inside decoded words. It removes spaces, tabs, and folded whitespace only between adjacent words that both decode successfully.
+
 ```ts
 import { decodeMimeWords } from 'lettercoder';
 
@@ -57,6 +59,8 @@ decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
 ```
 
 ### Quoted-Printable: UTF-8 (RFC 2045)
+
+Both text and byte output preserve hard line endings, standalone carriage returns, and a final literal `=`. The decoder removes soft line breaks (`=\r\n` or `=\n`) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
 
 ```ts
 import { decodeQuotedPrintable } from 'lettercoder';

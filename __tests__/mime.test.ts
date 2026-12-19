@@ -42,6 +42,34 @@ describe('MIME word validation', () => {
   });
 });
 
+describe('MIME header whitespace', () => {
+  const q = '=?utf-8?Q?A?=';
+  const b = '=?utf-8?B?Qg==?=';
+
+  it.each(['  hello\r\n\tworld  ', 'a  b\tc', ' \t ', ''])(
+    'preserves plain header %j',
+    input => expect(decodeMimeWords(input)).toBe(input)
+  );
+
+  it.each([
+    ['=?UTF-8?Q?=20hello_?=', ' hello '],
+    ['=?UTF-8?B?IA==?=', ' '],
+    ['=?UTF-8?Q?=C2=A0?=', '\u00a0'],
+    [`${q} \t\r\n \t${b}`, 'AB'],
+    [`${q}\u00a0${b}`, 'A\u00a0B'],
+    [`${q}\r\n${b}`, 'A\r\nB'],
+    [`  before\t\t${q} \r\n after  `, '  before\t\tA \r\n after  '],
+    [`${q}  =?utf-8?Q?=ZZ?=\t${b}`, 'A  =?utf-8?Q?=ZZ?=\tB'],
+    [`${q}\t=?unknown?Q?x?=  ${b}`, 'A\t=?unknown?Q?x?=  B'],
+    ['=?utf-8?Q?A_?=  =?utf-8?Q?_B?=', 'A  B'],
+  ])(
+    'preserves all but inter-word linear whitespace in %j',
+    (input, expected) => {
+      expect(decodeMimeWords(input)).toBe(expected);
+    }
+  );
+});
+
 describe('MIME word recovery', () => {
   it('distinguishes literal underscores from escaped bytes in Q words', () => {
     const word = '=?utf-8?Q?_=5F=3D=0D=0A_?=';
@@ -54,7 +82,7 @@ describe('MIME word recovery', () => {
     const b = '=?utf-8?B?dHdv?=';
     expect(
       decodeMimeWords(`  prefix${q} \t${q}\r\n ${b}  ${q}. \t ${b}  `)
-    ).toBe(`prefix${q} onetwo ${q}. two`);
+    ).toBe(`  prefix${q} \tonetwo  ${q}. \t two  `);
   });
 
   it.each([

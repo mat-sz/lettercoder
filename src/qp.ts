@@ -44,7 +44,6 @@ function decodeQuotedPrintableBytes(input: string): Uint8Array {
 
   for (let i = 0; i < input.length; i++) {
     let code = input.charCodeAt(i);
-    if (code === CHAR_CR) continue;
 
     // Literal spaces and tabs are padding only if the line ends here.
     if (code === CHAR_SPACE || code === CHAR_TAB) {
@@ -52,12 +51,15 @@ function decodeQuotedPrintableBytes(input: string): Uint8Array {
       continue;
     }
 
-    if (code === CHAR_LF) {
+    const crlf = code === CHAR_CR && input.charCodeAt(i + 1) === CHAR_LF;
+    if (crlf || code === CHAR_LF) {
+      if (crlf) i++;
       // Only a literal '=' can mark a soft break, never an encoded '=3D'.
       written = contentEnd;
       if (pendingEquals) {
         written--;
       } else {
+        if (crlf) bytes[written++] = CHAR_CR;
         bytes[written++] = CHAR_LF;
       }
       pendingEquals = false;
@@ -76,6 +78,7 @@ function decodeQuotedPrintableBytes(input: string): Uint8Array {
     contentEnd = written;
   }
 
+  // Without a following line break a pending '=' is literal content.
   return contentEnd === bytes.length ? bytes : bytes.subarray(0, contentEnd);
 }
 
