@@ -31,6 +31,8 @@ The following RFCs are supported by lettercoder:
 | Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `TypeError`                                                                                                                             |
 | Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                         | Throws on the offending word                                                                                                                   |
 
+Both header modes reject unsafe controls and Unicode bidi controls in the final result by default. Strict mode also rejects unsupported transfer encoding labels; permissive mode preserves them unless `rejectUnknownTransferEncoding` is set.
+
 ```ts
 import {
   decodeBase64,
@@ -48,7 +50,7 @@ For byte output, pass options as the second argument to the format-specific deco
 
 ### String with mixed MIME words and regular words (RFC 2047)
 
-`decodeMimeWords` preserves whitespace in plain text and inside decoded words. It removes spaces, tabs, and folded whitespace only between adjacent words that both decode successfully.
+`decodeMimeWords` preserves safe whitespace in plain text and inside decoded words. It removes spaces, tabs, and folded whitespace only between adjacent words that both decode successfully. Raw CR or LF that remains in the result throws by default. Unfold headers before decoding when necessary.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
@@ -80,7 +82,7 @@ For generic `UTF-16`, the decoder checks each payload for a byte order mark and 
 
 ### Header limits
 
-Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are optional nonnegative safe integers and default to unlimited. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. Use both limits when processing untrusted headers to bound scanning and charset lookup work.
+Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are optional nonnegative safe integers and default to unlimited. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. Use both limits when processing untrusted headers to bound scanning and charset lookup work. `UNTRUSTED_HEADER_OPTIONS` provides strict validation with limits of 8192 code units and 128 candidate words.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
@@ -93,9 +95,9 @@ Exceeding either limit throws `DecodeLimitError` in both modes. Its `limit` prop
 
 ### Header safety
 
-Decode MIME words **after** parsing the header structure. By default, words that would introduce CR, LF, NUL, other C0 controls except tab, DEL, C1 controls or Unicode line and paragraph separators stay encoded. The check runs after charset conversion. Strict mode throws on those characters, including any that remain in plain text in the final result.
+Decode MIME words **after** parsing the header structure. By default, words that would introduce CR, LF, NUL, other C0 controls except tab, DEL, C1 controls or Unicode line and paragraph separators stay encoded. The check runs after charset conversion. Unsafe controls in plain text are rejected in both modes. Strict mode also throws when an encoded word decodes to an unsafe control.
 
-For untrusted text that may contain malformed words, use `{ rejectUnsafeControls: true }` to keep permissive word recovery while rejecting unsafe controls anywhere in the final result, including plain text. Always serialize outgoing headers with a header serializer.
+For inspection of raw malformed headers, `{ allowUnsafeControls: true }` permits controls in permissive output. Setting `rejectUnsafeControls: false` permits plain controls but still preserves encoded words that decode to controls. Do not insert inspection output into a header. Always serialize outgoing headers with a header serializer.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
@@ -103,14 +105,14 @@ import { decodeMimeWords } from 'lettercoder';
 const word = '=?utf-8?Q?hello=0D=0ABcc=3A_other?=';
 decodeMimeWords(word); // returns the original encoded word
 decodeMimeWords(word, { mode: 'strict' }); // throws SyntaxError
-decodeMimeWords('plain\r\nBcc: other', { rejectUnsafeControls: true }); // throws SyntaxError
+decodeMimeWords('plain\r\nBcc: other'); // throws SyntaxError
 ```
 
-Permissive decoding preserves existing plain text, including line endings, unless `rejectUnsafeControls` is enabled. Treat the result as untrusted display text. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode and `rejectUnsafeControls` reject them. `isMimeWord` checks syntax alone.
+Permissive decoding preserves existing safe plain text. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode always rejects them. `isMimeWord` checks syntax alone.
 
 Strict mode requires MIME whitespace around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace as word boundaries and LF-only folds.
 
-To flag directional formatting without changing the displayed text, pass `onBidiControl(codePoint, index)`. The callback runs once for the first Unicode bidirectional control in the final string, including plain text. The index counts UTF-16 code units. An error thrown by the callback propagates to the caller.
+Unicode bidirectional controls in either plain or decoded text throw by default, including in strict mode. To inspect them in permissive mode, set `rejectBidiControls: false`. Pass `onBidiControl(codePoint, index)` to observe the first such control; the callback runs before rejection, and an error thrown by it propagates. The index counts UTF-16 code units.
 
 ### Transfer encoding
 
@@ -125,13 +127,13 @@ const bytes = decodeTransferEncoding(input, 'base64');
 new TextDecoder().decode(bytes); // Hello
 ```
 
-`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit, binary and unknown encodings return the original input unchanged, including the same byte view. Charset conversion is a separate step.
+`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Unknown labels pass through in permissive mode and throw in strict mode or with `rejectUnknownTransferEncoding: true`. Charset conversion is a separate step.
 
 `base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
 
 ### Limiting decoded attachments
 
-Pass `maxDecodedBytes` and `maxEncodedLength` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use nonnegative safe integers. Both default to unlimited. `maxDecodedBytes` limits transfer-decoded output. `maxEncodedLength` limits the raw input length in UTF-16 code units for strings or bytes for byte arrays. It is cumulative across streaming writes. Exceeding either limit throws `DecodeLimitError` (a `RangeError`) with the configured `maximum` and a `limit` identifying which budget was exceeded. Set both limits when processing untrusted bodies. Quoted-printable decoding may temporarily buffer undecided whitespace, so the raw input limit also bounds that working memory.
+Pass `maxDecodedBytes` and `maxEncodedLength` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use nonnegative safe integers. Both default to unlimited. `UNTRUSTED_BODY_OPTIONS` provides strict decoding with 16 MiB decoded and 24 MiB encoded limits and rejects unknown transfer labels. Adjust these limits to your application. `maxDecodedBytes` limits transfer-decoded output. `maxEncodedLength` limits the raw input length in UTF-16 code units for strings or bytes for byte arrays. It is cumulative across streaming writes. Exceeding either limit throws `DecodeLimitError` (a `RangeError`) with the configured `maximum` and a `limit` identifying which budget was exceeded. Set both limits when processing untrusted bodies. Quoted-printable decoding may temporarily buffer undecided whitespace, so the raw input limit also bounds that working memory.
 
 ```ts
 import { decodeTransferEncoding, DecodeLimitError } from 'lettercoder';

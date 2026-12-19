@@ -17,7 +17,17 @@ export interface BodyDecodeOptions extends DecodeOptions {
   maxDecodedBytes?: number;
   /** Maximum encoded input length, cumulative across streaming writes. */
   maxEncodedLength?: number;
+  /** Reject an unrecognized transfer encoding instead of passing it through. */
+  rejectUnknownTransferEncoding?: boolean;
 }
+
+/** Conservative limits for decoding untrusted message bodies. */
+export const UNTRUSTED_BODY_OPTIONS = Object.freeze({
+  mode: 'strict' as const,
+  maxDecodedBytes: 16 * 1024 * 1024,
+  maxEncodedLength: 24 * 1024 * 1024,
+  rejectUnknownTransferEncoding: true,
+});
 
 type LimitName =
   | 'maxDecodedBytes'

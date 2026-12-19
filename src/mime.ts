@@ -9,10 +9,12 @@ import { decodeQBytes } from './qp.js';
 import { getTextDecoder } from './text.js';
 
 export interface MimeWordOptions extends DecodeOptions {
-  /** Lossless decoding for inspection only. Never insert this output into a header. */
+  /** Allow unsafe plain text and decoded controls for inspection only. */
   allowUnsafeControls?: boolean;
-  /** Reject unsafe controls in the complete result, including plain text. */
+  /** Reject unsafe controls in the complete result. Defaults to true. */
   rejectUnsafeControls?: boolean;
+  /** Reject Unicode bidi controls in the complete result. Defaults to true. */
+  rejectBidiControls?: boolean;
   /** Try this charset for unsupported labels. By default the word is preserved. */
   fallbackEncoding?: string;
   /** Accept encoded words beyond the RFC 2047 limit of 75 characters. */
@@ -24,6 +26,15 @@ export interface MimeWordOptions extends DecodeOptions {
   /** Called once for the first Unicode bidi control in the resulting text. */
   onBidiControl?: (codePoint: number, index: number) => void;
 }
+
+/** Conservative limits and validation for untrusted headers. */
+export const UNTRUSTED_HEADER_OPTIONS = Object.freeze({
+  mode: 'strict' as const,
+  maxHeaderLength: 8192,
+  maxMimeWords: 128,
+  rejectUnsafeControls: true,
+  rejectBidiControls: true,
+});
 
 const MIME_WORD = /^=\?([^?]+)\?([bq])\?([^?]+)\?=$/i;
 const CHARSET =
@@ -152,10 +163,24 @@ function finishHeader(
   strict: boolean,
   options?: MimeWordOptions
 ) {
-  if (strict || options?.rejectUnsafeControls) checkHeaderText(text);
-  if (options?.onBidiControl) {
+  if (
+    strict ||
+    options?.rejectUnsafeControls === true ||
+    (options?.rejectUnsafeControls === undefined &&
+      options?.allowUnsafeControls !== true)
+  )
+    checkHeaderText(text);
+  if (
+    options?.onBidiControl ||
+    options?.rejectBidiControls !== false ||
+    strict
+  ) {
     const index = text.search(/\p{Bidi_Control}/u);
-    if (index >= 0) options.onBidiControl(text.charCodeAt(index), index);
+    if (index >= 0) {
+      options?.onBidiControl?.(text.charCodeAt(index), index);
+      if (strict || options?.rejectBidiControls !== false)
+        throw new SyntaxError('Bidi control character in header');
+    }
   }
   return text;
 }

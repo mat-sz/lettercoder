@@ -1,9 +1,11 @@
 import { decodeMimeWord, decodeMimeWords, isMimeWord } from '../src/index.js';
 
 function expectPreservedWord(input: string) {
-  expect(decodeMimeWord(input)).toBe(input);
+  expect(decodeMimeWord(input, { allowUnsafeControls: true })).toBe(input);
   const header = `=?utf-8?Q?one?=  ${input}\t=?utf-8?B?dHdv?= =?utf-8?Q?!?=`;
-  expect(decodeMimeWords(header)).toBe(`one  ${input}\ttwo!`);
+  expect(decodeMimeWords(header, { allowUnsafeControls: true })).toBe(
+    `one  ${input}\ttwo!`
+  );
 }
 
 describe('MIME word validation', () => {
@@ -67,7 +69,8 @@ describe('MIME header whitespace', () => {
 
   it.each(['  hello\r\n\tworld  ', 'a  b\tc', ' \t ', ''])(
     'preserves plain header %j',
-    input => expect(decodeMimeWords(input)).toBe(input)
+    input =>
+      expect(decodeMimeWords(input, { allowUnsafeControls: true })).toBe(input)
   );
 
   it.each([
@@ -84,7 +87,9 @@ describe('MIME header whitespace', () => {
   ])(
     'preserves all but inter-word linear whitespace in %j',
     (input, expected) => {
-      expect(decodeMimeWords(input)).toBe(expected);
+      expect(decodeMimeWords(input, { allowUnsafeControls: true })).toBe(
+        expected
+      );
     }
   );
 });
@@ -119,9 +124,11 @@ describe('MIME word recovery', () => {
   it('preserves adjacent failures and resumes joining valid folded words', () => {
     const failures = '=??Q?ABC?=  =?utf-8?B?!!!!?=\t=?x-unknown?Q?hello?=';
     const valid = '=?utf-8?Q?caf?=\r\n\t=?utf-8?B?w6k=?=';
-    expect(decodeMimeWords(`${failures}\r\n ${valid}  ${failures}`)).toBe(
-      `${failures}\r\n café  ${failures}`
-    );
+    expect(
+      decodeMimeWords(`${failures}\r\n ${valid}  ${failures}`, {
+        allowUnsafeControls: true,
+      })
+    ).toBe(`${failures}\r\n café  ${failures}`);
   });
 
   it('keeps each encoded word independent across a long folded header', () => {
@@ -155,7 +162,9 @@ it('scans long folds and preserves separators with invalid endings', () => {
     '\n \v',
     folds + '\n',
   ]) {
-    expect(decodeMimeWords(word + gap + word)).toBe('A' + gap + 'A');
+    expect(
+      decodeMimeWords(word + gap + word, { allowUnsafeControls: true })
+    ).toBe('A' + gap + 'A');
   }
 });
 
@@ -211,11 +220,16 @@ describe('header processing limits', () => {
     const onBidiControl = vi.fn<(codePoint: number, index: number) => void>();
     const word = '=?utf-8?Q?=E2=80=AE?=';
     expect(
-      decodeMimeWords(valid + ' ' + word + ' \u2066', { onBidiControl })
+      decodeMimeWords(valid + ' ' + word + ' \u2066', {
+        onBidiControl,
+        rejectBidiControls: false,
+      })
     ).toBe('A\u202e \u2066');
     expect(onBidiControl).toHaveBeenCalledExactlyOnceWith(0x202e, 1);
     onBidiControl.mockClear();
-    expect(decodeMimeWord('😀\u061c', { onBidiControl })).toBe('😀\u061c');
+    expect(
+      decodeMimeWord('😀\u061c', { onBidiControl, rejectBidiControls: false })
+    ).toBe('😀\u061c');
     expect(onBidiControl).toHaveBeenCalledExactlyOnceWith(0x61c, 2);
     expect(() =>
       decodeMimeWord(word, {
@@ -224,5 +238,26 @@ describe('header processing limits', () => {
         },
       })
     ).toThrow('bidi');
+  });
+});
+
+describe('safe header defaults', () => {
+  it('rejects unsafe plain text while allowing explicit inspection', () => {
+    const header = 'Hello\r\nBcc: victim@example.com';
+    expect(() => decodeMimeWords(header)).toThrow(/Unsafe control/);
+    expect(() => decodeMimeWord(header)).toThrow(/Unsafe control/);
+    expect(decodeMimeWords(header, { allowUnsafeControls: true })).toBe(header);
+  });
+
+  it('rejects bidi controls in plain and decoded text', () => {
+    const word = '=?utf-8?Q?report=E2=80=AEtxt?=';
+    expect(() => decodeMimeWords(word)).toThrow(/Bidi control/);
+    expect(() => decodeMimeWords('plain\u202e')).toThrow(/Bidi control/);
+    expect(decodeMimeWords(word, { rejectBidiControls: false })).toBe(
+      'report\u202etxt'
+    );
+    expect(() =>
+      decodeMimeWords(word, { mode: 'strict', rejectBidiControls: false })
+    ).toThrow(/Bidi control/);
   });
 });

@@ -108,6 +108,21 @@ describe('transfer-decoded byte limits', () => {
     }
   });
 
+  it('rejects unknown transfer labels when requested or in strict mode', () => {
+    expect(decodeTransferEncoding('YQ==', 'base-64')).toBe('YQ==');
+    expect(() =>
+      decodeTransferEncoding('YQ==', 'base-64', { mode: 'strict' })
+    ).toThrow(/Unsupported transfer encoding/);
+    expect(() =>
+      decodeTransferEncoding('YQ==', 'base-64', {
+        rejectUnknownTransferEncoding: true,
+      })
+    ).toThrow(/Unsupported transfer encoding/);
+    expect(decodeTransferEncoding('plain', '7bit', { mode: 'strict' })).toBe(
+      'plain'
+    );
+  });
+
   it('caps raw input before decoding, including cumulative streaming writes', () => {
     const options = { maxEncodedLength: 3 };
     expect(() => decodeBase64('YQ==', options)).toThrow(

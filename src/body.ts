@@ -138,16 +138,25 @@ export function decodeTransferEncoding(
   transferEncoding?: string,
   options?: BodyDecodeOptions
 ): LettercoderInput {
-  switch (transferEncoding?.trim().toLowerCase()) {
+  const label = transferEncoding?.trim().toLowerCase();
+  switch (label) {
     case 'base64':
       return decodeBase64(input, options);
     case 'quoted-printable':
       return decodeQuotedPrintable(input, options);
     default: {
-      decodeMode(options);
+      const strict = decodeMode(options) === 'strict';
       const maximum = decodedLimit(options);
       checkEncodedLength(input.length, encodedLimit(options));
       if (input.length > maximum) throw new DecodeLimitError(maximum);
+      if (
+        label &&
+        label !== '7bit' &&
+        label !== '8bit' &&
+        label !== 'binary' &&
+        (strict || options?.rejectUnknownTransferEncoding)
+      )
+        throw new RangeError(`Unsupported transfer encoding: ${label}`);
       return input;
     }
   }

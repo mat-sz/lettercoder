@@ -1,5 +1,6 @@
 export {
   DecodeLimitError,
+  UNTRUSTED_BODY_OPTIONS,
   type BodyDecodeOptions,
   type DecodeMode,
   type DecodeOptions,
@@ -18,5 +19,6 @@ export {
   decodeMimeWord,
   decodeMimeWords,
   isMimeWord,
+  UNTRUSTED_HEADER_OPTIONS,
   type MimeWordOptions,
 } from './mime.js';
