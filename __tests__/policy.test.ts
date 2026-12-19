@@ -291,3 +291,66 @@ it('uses MIME whitespace in strict mode and recovers alternate separators by def
     'plain\u00a0text A'
   );
 });
+
+describe('JavaScript option validation', () => {
+  it('prevents malformed metadata from taking precedence over a limit', () => {
+    for (const decode of [decodeBase64, decodeQuotedPrintable]) {
+      for (const charset of [{}, [], 123, false, { mode: 'permissive' }]) {
+        expect(() =>
+          decode('AAAA', charset as string, { maxDecodedBytes: 0 })
+        ).toThrow(TypeError);
+      }
+    }
+  });
+
+  it.each([null, 'false', 0, {}, []])(
+    'rejects invalid flags %j before decoding',
+    value => {
+      for (const name of [
+        'rejectUnsafeControls',
+        'allowUnsafeControls',
+        'rejectBidiControls',
+        'allowOverlongWords',
+        'unsafeControls',
+        'onBidiControl',
+        'fallbackEncoding',
+      ]) {
+        const options = {
+          [name]:
+            name === 'fallbackEncoding' && typeof value === 'string'
+              ? null
+              : value,
+        };
+        expect(() => decodeMimeWords('plain\r\nnext', options)).toThrow(
+          TypeError
+        );
+        expect(() => decodeMimeWord('plain', options)).toThrow(TypeError);
+      }
+      const options = {
+        rejectUnknownTransferEncoding: value as unknown as boolean,
+      };
+      expect(() => createBase64Decoder(options)).toThrow(TypeError);
+      expect(() => createQuotedPrintableDecoder(options)).toThrow(TypeError);
+      expect(() => decodeTransferEncoding('', 'base64', options)).toThrow(
+        TypeError
+      );
+      expect(() =>
+        decodeText(new Uint8Array(), 'utf-8', {
+          fatal: value as unknown as boolean,
+        })
+      ).toThrow(TypeError);
+    }
+  );
+
+  it('escapes controls and caps labels in errors', () => {
+    const label = 'x\r\n\u202e' + 'a'.repeat(1024);
+    for (const run of [
+      () => decodeTransferEncoding('', label, strict),
+      () => decodeText(new Uint8Array(), label),
+      () =>
+        decodeText(new Uint8Array(), 'unknown', { fallbackEncoding: label }),
+    ]) {
+      expect(run).toThrow(/x\\u000d\\u000a\\u202e[a]{60}\.\.\.$/);
+    }
+  });
+});

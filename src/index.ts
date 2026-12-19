@@ -5,7 +5,7 @@ export {
   type DecodeMode,
   type DecodeOptions,
 } from './policy.js';
-export type { LettercoderInput } from './input.js';
+export type { DecodedBytes, LettercoderInput } from './input.js';
 export type { BodyDecoder } from './stream.js';
 export { createQuotedPrintableDecoder } from './qp.js';
 export { base64DecodedLength, createBase64Decoder } from './base64.js';

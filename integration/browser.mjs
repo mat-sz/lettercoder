@@ -57,7 +57,18 @@ test('browser bundle of the installed package', async t => {
           )
             throw error;
         }
+        const strict = { mode: 'strict' };
+        try {
+          lib.decodeMimeWord('=?iso-2022-jp?B?GyRCJCI=?=', strict);
+          throw new Error('Missing ISO-2022-JP reset check');
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
         return {
+          japanese: lib.decodeMimeWord(
+            '=?iso-2022-jp?B?GyRCJCIbKEI=?=',
+            strict
+          ),
           utf16: lib.decodeMimeWords(
             '=?utf-16?Q?=FE=FF=00A?= =?utf-16?Q?=FF=FEB=00?= =?utf-16?Q?=00C?='
           ),
@@ -78,6 +89,7 @@ test('browser bundle of the installed package', async t => {
         };
       });
       assert.deepEqual(result, {
+        japanese: 'あ',
         utf16: 'ABC',
         newlinePreserved: true,
         urlSafe: [251, 255],

@@ -261,3 +261,55 @@ describe('safe header defaults', () => {
     ).toThrow(/Bidi control/);
   });
 });
+
+describe('header control policies', () => {
+  const unsafe = '=?utf-8?Q?=0A?=';
+  for (const decode of [decodeMimeWord, decodeMimeWords]) {
+    it(
+      'applies the control policy independently of malformed word recovery in ' +
+        decode.name,
+      () => {
+        expect(decode(unsafe, { unsafeControls: 'preserve' })).toBe(unsafe);
+        expect(() => decode('\n', { unsafeControls: 'preserve' })).toThrow(
+          SyntaxError
+        );
+        expect(() => decode(unsafe, { unsafeControls: 'reject' })).toThrow(
+          SyntaxError
+        );
+        expect(decode('=?bad', { unsafeControls: 'reject' })).toBe('=?bad');
+        expect(decode(unsafe, { unsafeControls: 'allow' })).toBe('\n');
+        expect(decode('\n', { unsafeControls: 'allow' })).toBe('\n');
+        expect(() =>
+          decode(unsafe, { unsafeControls: 'allow', mode: 'strict' })
+        ).toThrow(SyntaxError);
+        expect(() => decode('\u202e', { unsafeControls: 'allow' })).toThrow(
+          SyntaxError
+        );
+        expect(decode(unsafe, { rejectUnsafeControls: false })).toBe(unsafe);
+        expect(decode('\n', { rejectUnsafeControls: false })).toBe('\n');
+        expect(() =>
+          decode(unsafe, {
+            unsafeControls: 'allow',
+            rejectUnsafeControls: true,
+          })
+        ).toThrow(TypeError);
+      }
+    );
+
+    it('requires an ASCII reset per ISO-2022-JP word in ' + decode.name, () => {
+      const strict = { mode: 'strict' } as const;
+      const incomplete = '=?ISO-2022-JP?B?GyRCJCI=?=';
+      const reset = '=?ISO-2022-JP?B?GyRCJCIbKEI=?=';
+      expect(decode(incomplete)).toBe('あ');
+      expect(() => decode(incomplete, strict)).toThrow(/ASCII mode/);
+      expect(decode(reset, strict)).toBe('あ');
+      expect(decode('=?iso-2022-jp?Q?=1B$B$"=1B(Babc?=', strict)).toBe('あabc');
+      expect(() =>
+        decode('=?unknown?Q?=1B(Jabc?=', {
+          ...strict,
+          fallbackEncoding: 'iso-2022-jp',
+        })
+      ).toThrow(/ASCII mode/);
+    });
+  }
+});

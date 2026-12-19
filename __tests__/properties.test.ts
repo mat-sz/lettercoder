@@ -115,3 +115,125 @@ it.each([
     }
   }
 );
+
+// These oracles work on entire strings using platform Base64 and line-based
+// replacements. They share no parsing or validation code with the decoders.
+function octets(value: string) {
+  return Uint8Array.from(value, char => char.charCodeAt(0));
+}
+
+function referenceBase64(input: string, strict: boolean) {
+  const clean = input
+    .replace(/[\t-\r ]/g, '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
+  const data = strict ? clean : clean.replace(/[^A-Za-z0-9+/=]/g, '');
+  if (clean && !data) throw new SyntaxError();
+  let decoded: string;
+  try {
+    decoded = atob(data);
+  } catch {
+    throw new SyntaxError();
+  }
+  const canonical = btoa(decoded);
+  if (canonical !== data && (strict || canonical.replace(/=+$/, '') !== data))
+    throw new SyntaxError();
+  return octets(decoded);
+}
+
+function referenceQP(input: string, strict: boolean) {
+  const parts = input.split(/(\r?\n)/);
+  let result = '';
+  for (let i = 0; i < parts.length; i += 2) {
+    const raw = parts[i];
+    const ending = parts[i + 1] ?? '';
+    const trimmed = raw.replace(/[ \t]+$/, '');
+    const soft = !!ending && trimmed.endsWith('=');
+    const line = soft ? trimmed.slice(0, -1) : trimmed;
+    if (
+      strict &&
+      (raw.length > 76 ||
+        ending === '\n' ||
+        /[^\t -~]|=(?![0-9A-F]{2})/.test(line))
+    )
+      throw new SyntaxError();
+    result += line.replace(/=([\da-f]{2})/gi, (_, hex) =>
+      String.fromCharCode(parseInt(hex, 16))
+    );
+    if (!soft) result += ending;
+  }
+  return octets(result);
+}
+
+it.each([
+  {
+    name: 'Base64',
+    reference: referenceBase64,
+    create: createBase64Decoder,
+    decode: decodeBase64,
+    tokens: [
+      'a',
+      'Z',
+      '/',
+      '+',
+      '-',
+      '_',
+      '!',
+      ' ',
+      '\r\n',
+      '=',
+      'YQ==',
+      'YR==',
+      'YWJj',
+      'AA',
+      'AA=',
+    ],
+  },
+  {
+    name: 'quoted-printable',
+    reference: referenceQP,
+    create: createQuotedPrintableDecoder,
+    decode: decodeQuotedPrintable,
+    tokens: [
+      'A',
+      'a',
+      'Z',
+      '\t',
+      ' ',
+      '\r',
+      '\n',
+      '\r\n',
+      '=3D',
+      '=fF',
+      '=4',
+      '=',
+      '=\r\n',
+      '= \t\r\n',
+      'A'.repeat(74),
+    ],
+  },
+])(
+  'checks $name against an independent reference',
+  ({ reference, create, decode, tokens }) => {
+    const random = randomSource();
+    for (let i = 0; i < 2000; i++) {
+      const input = Array.from(
+        { length: random(20) },
+        () => tokens[random(tokens.length)]
+      ).join('');
+      const strict = i % 2 === 0;
+      const expected = outcome(() => reference(input, strict));
+      const options = {
+        mode: strict ? ('strict' as const) : ('permissive' as const),
+        maxDecodedBytes: Array.isArray(expected) ? expected.length : undefined,
+      };
+      const whole = outcome(() => decode(input, options));
+      const stream = outcome(() => incremental(create(options), input, random));
+      expect({ input, whole, stream }).toEqual({
+        input,
+        whole: expected,
+        stream: expected,
+      });
+    }
+  }
+);

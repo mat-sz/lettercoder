@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import {
+  createQuotedPrintableDecoder,
   decodeBase64,
   decodeQuotedPrintable,
   decodeMimeWords,
@@ -37,6 +38,25 @@ for (const [label, chunk] of [
 for (const chunk of ['=41', '=\r\n', 'abc']) {
   const body = chunk.repeat(Math.floor((4 * mib) / 3));
   measure('QP ' + JSON.stringify(chunk), () => decodeQuotedPrintable(body));
+}
+for (const length of [1, 32, 4096]) {
+  const part = 'a'.repeat(length);
+  measure('QP stream, bytes per write ' + length, () => {
+    const decoder = createQuotedPrintableDecoder();
+    let total = 0;
+    for (let i = 0; i < mib / 4; i += length)
+      total += decoder.write(part).length;
+    return { length: total + decoder.end().length };
+  });
+}
+for (const distinct of [127, 128, 256]) {
+  const repeated = Array.from(
+    { length: 4096 },
+    (_, i) => '=?x-' + (i % distinct) + '?Q?A?='
+  ).join(' ');
+  measure('Repeated unknown labels, distinct ' + distinct, () =>
+    decodeMimeWords(repeated)
+  );
 }
 const header = Array.from(
   { length: 4096 },

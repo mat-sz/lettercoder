@@ -6,6 +6,11 @@ export interface DecodeOptions {
 }
 
 export function decodeMode(options?: DecodeOptions): DecodeMode {
+  if (
+    options !== undefined &&
+    (options === null || typeof options !== 'object' || Array.isArray(options))
+  )
+    throw new TypeError('Expected a decoding options object');
   const mode = options?.mode;
   if (mode !== undefined && mode !== 'strict' && mode !== 'permissive')
     throw new TypeError('Expected strict or permissive decoding mode');
@@ -48,6 +53,8 @@ export class DecodeLimitError extends RangeError {
   }
 
   static [Symbol.hasInstance](value: unknown): boolean {
+    if (this !== DecodeLimitError)
+      return Function.prototype[Symbol.hasInstance].call(this, value);
     return (
       value instanceof RangeError &&
       Reflect.get(value, limitErrorBrand) === true
@@ -55,16 +62,48 @@ export class DecodeLimitError extends RangeError {
   }
 }
 
-export function decodedLimit(options?: BodyDecodeOptions): number {
-  return readLimit('maxDecodedBytes', options?.maxDecodedBytes);
+export function booleanOption(name: string, value?: boolean) {
+  if (value !== undefined && typeof value !== 'boolean')
+    throw new TypeError(`Expected ${name} to be a boolean`);
+  return value;
 }
 
-export function encodedLimit(options?: BodyDecodeOptions): number {
-  return readLimit('maxEncodedLength', options?.maxEncodedLength);
+export function stringOption(name: string, value?: string) {
+  if (value !== undefined && typeof value !== 'string')
+    throw new TypeError(`Expected ${name} to be a string`);
+  return value;
 }
 
-export function checkEncodedLength(length: number, maximum: number): void {
-  if (length > maximum) throw new DecodeLimitError(maximum, 'maxEncodedLength');
+// Bound diagnostics and keep untrusted labels on one printable ASCII line.
+export function displayLabel(label: string) {
+  const prefix = label
+    .slice(0, 64)
+    .replace(
+      /[^\x20-\x7e]/g,
+      char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')
+    );
+  return label.length > 64 ? prefix + '...' : prefix;
+}
+
+export function bodyPolicy(options?: BodyDecodeOptions) {
+  return {
+    mode: decodeMode(options),
+    maxDecodedBytes: readLimit('maxDecodedBytes', options?.maxDecodedBytes),
+    maxEncodedLength: readLimit('maxEncodedLength', options?.maxEncodedLength),
+    rejectUnknownTransferEncoding: booleanOption(
+      'rejectUnknownTransferEncoding',
+      options?.rejectUnknownTransferEncoding
+    ),
+  };
+}
+
+export function checkEncodedLength(
+  length: number,
+  maximum: number,
+  consumed = 0
+): void {
+  if (length > maximum - consumed)
+    throw new DecodeLimitError(maximum, 'maxEncodedLength');
 }
 
 export function readLimit(name: LimitName, max?: number): number {

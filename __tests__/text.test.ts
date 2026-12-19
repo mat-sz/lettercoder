@@ -25,6 +25,18 @@ describe('body decoder return types', () => {
 });
 
 describe('charset fallback', () => {
+  it('respects text options when decoding a body directly to a string', () => {
+    expect(decodeBase64('YQ==', 'unknown', { fallbackEncoding: 'ascii' })).toBe(
+      'a'
+    );
+    expect(() =>
+      decodeQuotedPrintable('=FF', 'utf-8', { fatal: true })
+    ).toThrow(TypeError);
+    expect(() =>
+      decodeBase64('/w==', 'utf-8', { mode: 'strict', fatal: false })
+    ).toThrow(TypeError);
+  });
+
   const options = { fallbackEncoding: 'utf-8' };
 
   it('uses UTF-8 by default and honors a fallback for missing labels', () => {
@@ -115,18 +127,20 @@ describe('charset decoder cache', () => {
     expect(decodeMimeWord(word, { fallbackEncoding: 'iso-8859-1' })).toBe('Ã©');
   });
 
-  it('keeps UTF-8 decoders when old unknown labels are evicted', () => {
+  it('keeps supported decoders when old unknown labels are evicted', () => {
     const bytes = new Uint8Array([65]);
     const word = '=?utf-8?Q?A?=';
     expect(decodeText(bytes)).toBe('A');
     expect(decodeMimeWord(word)).toBe('A');
     const decoder = vi.spyOn(globalThis, 'TextDecoder');
-    for (let i = 0; i <= 128; i++) {
+    expect(decodeText(bytes, 'iso-8859-1')).toBe('A');
+    for (let i = 0; i <= 256; i++) {
       decodeMimeWord(`=?unknown-${i}?Q?A?=`);
     }
 
     decoder.mockClear();
-    const recent = '=?UNKNOWN-128?Q?A?=';
+    expect(decodeText(bytes, 'iso-8859-1')).toBe('A');
+    const recent = '=?UNKNOWN-256?Q?A?=';
     expect(decodeMimeWord(recent)).toBe(recent);
     expect(decodeText(bytes, 'UTF-8')).toBe('A');
     expect(decodeText(bytes, ' Utf-8 ')).toBe('A');

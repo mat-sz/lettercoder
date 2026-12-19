@@ -1,14 +1,15 @@
-import type { LettercoderInput } from './input.js';
+import type { DecodedBytes, LettercoderInput } from './input.js';
 import { checkEncodedLength } from './policy.js';
 
 /** Incremental transfer decoder. Always call end() to validate and flush the tail. */
 export interface BodyDecoder {
-  write(chunk: LettercoderInput): Uint8Array<ArrayBuffer>;
-  end(): Uint8Array<ArrayBuffer>;
+  write(chunk: LettercoderInput): DecodedBytes;
+  end(): DecodedBytes;
 }
 
 interface DecoderState {
-  decode(chunk: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer>;
+  // Streaming implementations return tightly sized, independent buffers.
+  decode(chunk: LettercoderInput, final: boolean): DecodedBytes;
 }
 
 export function bodyDecoder(
@@ -22,11 +23,11 @@ export function bodyDecoder(
     // Release buffered input on failure or completion.
     const current = state;
     state = undefined;
-    checkEncodedLength(chunk.length, maximum - consumed);
+    checkEncodedLength(chunk.length, maximum, consumed);
     const bytes = current.decode(chunk, final);
     consumed += chunk.length;
     if (!final) state = current;
-    return bytes.length === bytes.buffer.byteLength ? bytes : bytes.slice();
+    return bytes;
   }
   return {
     write: chunk => run(chunk, false),

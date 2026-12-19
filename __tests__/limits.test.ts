@@ -187,3 +187,25 @@ describe('transfer-decoded byte limits', () => {
     expect(Math.max(...allocations)).toBe(1);
   });
 });
+
+it('reports the configured encoded limit across multiple writes', () => {
+  for (const create of [createBase64Decoder, createQuotedPrintableDecoder]) {
+    const decoder = create({ maxEncodedLength: 5 });
+    decoder.write('AA');
+    decoder.write('AA');
+    expect(() => decoder.write('AA')).toThrow(
+      expect.objectContaining({ maximum: 5, limit: 'maxEncodedLength' })
+    );
+    expect(() => decoder.end()).toThrow(/closed/);
+  }
+});
+
+it('preserves normal subclass checks for branded errors', () => {
+  class AttachmentLimit extends DecodeLimitError {}
+  class HeaderLimit extends DecodeLimitError {}
+  const error = new AttachmentLimit(1);
+  expect(error).toBeInstanceOf(DecodeLimitError);
+  expect(error).toBeInstanceOf(AttachmentLimit);
+  expect(error).not.toBeInstanceOf(HeaderLimit);
+  expect(new DecodeLimitError(1)).not.toBeInstanceOf(AttachmentLimit);
+});

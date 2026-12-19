@@ -71,7 +71,7 @@ describe('transfer encoding', () => {
       ).toThrow(SyntaxError);
       expect(decodeTransferEncoding(input, '7bit')).toBe(input);
     }
-    const ascii = Uint8Array.of(9, 10, 13, 65, 127);
+    const ascii = Uint8Array.of(9, 13, 10, 65, 127);
     expect(decodeTransferEncoding(ascii, '7bit', { mode: 'strict' })).toBe(
       ascii
     );
@@ -125,4 +125,37 @@ it('preserves the input type for identity transfers and narrows decoded labels',
   const dynamic: typeof view | Uint8Array<ArrayBuffer> = transfer('x-custom');
   expect(dynamic).toBe(view);
   expect(transfer('base64')).toEqual(encode('a'));
+});
+
+describe('strict identity transfers', () => {
+  const strict = { mode: 'strict' } as const;
+
+  it.each(['7bit', '8bit', undefined, ' ', ''])(
+    'enforces CRLF, octet and line limits for %j',
+    label => {
+      for (const value of ['\0', '\r', '\n', 'A\n\rB', 'A'.repeat(999)]) {
+        for (const input of [value, encode(value)]) {
+          expect(() => decodeTransferEncoding(input, label, strict)).toThrow(
+            SyntaxError
+          );
+          expect(decodeTransferEncoding(input, label)).toBe(input);
+          expect(decodeTransferEncoding(input, 'binary', strict)).toBe(input);
+        }
+      }
+      const lines = 'A'.repeat(998) + '\r\n' + 'B'.repeat(998);
+      expect(decodeTransferEncoding(lines, label, strict)).toBe(lines);
+      expect(() => decodeTransferEncoding('Ā', label, strict)).toThrow(
+        SyntaxError
+      );
+    }
+  );
+
+  it('uses the 7bit default unless 8bit is explicit', () => {
+    for (const label of ['7bit', undefined, ' ', '']) {
+      expect(() => decodeTransferEncoding('\xff', label, strict)).toThrow(
+        SyntaxError
+      );
+    }
+    expect(decodeTransferEncoding('\xff', '8bit', strict)).toBe('\xff');
+  });
 });

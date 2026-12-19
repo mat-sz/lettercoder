@@ -29,6 +29,11 @@ jobs:
       - run: yarn typecheck
       - run: yarn test --run
       - run: yarn test:package
+      - name: Test package consumers with TypeScript 5.6
+        if: matrix.node-version == '24.x'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ts56" --ignore-scripts --no-audit --no-fund typescript@5.6.3
+          PATH="$RUNNER_TEMP/ts56/node_modules/.bin:$PATH" node --test integration/package.mjs
       - name: Install Playwright browsers
         if: matrix.node-version == '24.x'
         run: yarn playwright install --with-deps --only-shell chromium firefox webkit

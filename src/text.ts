@@ -1,9 +1,18 @@
-import { decodeMode, type DecodeOptions } from './policy.js';
+import {
+  booleanOption,
+  stringOption,
+  displayLabel,
+  decodeMode,
+  type DecodeOptions,
+  type DecodeMode,
+} from './policy.js';
 
 const MAX_CACHED_ENCODINGS = 128;
+const MAX_UNSUPPORTED_LABELS = 256;
 const MAX_CACHED_LABEL_LENGTH = 64;
 
 interface Decoder {
+  readonly encoding?: string;
   decode(bytes: Uint8Array): string;
 }
 
@@ -46,7 +55,9 @@ interface Decoders {
 }
 
 const utf8: Decoders = { label: 'utf-8' };
-const decoders = new Map<string, Decoders | null>();
+const decoders = new Map<string, Decoders>();
+// Misses have their own budget so random charset names cannot evict decoders.
+const unsupported = new Set<string>();
 
 const ASCII_LABEL =
   /^[\t\n\f\r ]*(?:us-ascii|ascii|ansi_x3\.4-1968|iso-ir-6|csascii|us|iso646-us|ibm367|cp367)[\t\n\f\r ]*$/i;
@@ -68,6 +79,7 @@ function cachedDecoder(label: string, fatal: boolean): Decoder | null {
   let key = label === 'UTF-8' ? 'utf-8' : label;
   let entry = key === 'utf-8' ? utf8 : decoders.get(key);
   if (entry === undefined) {
+    if (unsupported.has(key)) return null;
     if (key.length > MAX_CACHED_LABEL_LENGTH) return createDecoder(key, fatal);
     // Detach short labels before both the regex and the cache. Either can
     // retain a sliced string's entire source message on V8.
@@ -77,10 +89,10 @@ function cachedDecoder(label: string, fatal: boolean): Decoder | null {
     if (normalized !== key) {
       key = normalized;
       entry = key === 'utf-8' ? utf8 : decoders.get(key);
+      if (unsupported.has(key)) return null;
     }
   }
 
-  if (entry === null) return null;
   if (entry) {
     // A hit can still require the other error mode. Use the cache's copy
     // even when the caller supplied a slice of a different message.
@@ -90,12 +102,20 @@ function cachedDecoder(label: string, fatal: boolean): Decoder | null {
   }
 
   const decoder = createDecoder(key, fatal);
-  // Reserve one slot for UTF-8 so unknown labels cannot evict it.
+  if (!decoder) {
+    if (unsupported.size >= MAX_UNSUPPORTED_LABELS) {
+      const [oldest] = unsupported;
+      unsupported.delete(oldest);
+    }
+    unsupported.add(key);
+    return null;
+  }
+  // UTF-8 always has a dedicated slot.
   if (decoders.size >= MAX_CACHED_ENCODINGS - 1) {
     const [oldest] = decoders.keys();
     decoders.delete(oldest);
   }
-  decoders.set(key, decoder ? { label: key, [mode]: decoder } : null);
+  decoders.set(key, { label: key, [mode]: decoder });
   return decoder;
 }
 
@@ -121,14 +141,30 @@ export function decodeText(
   encoding?: string,
   options?: TextDecodeOptions
 ): string {
-  const decoder = getTextDecoder(
-    encoding,
-    options?.fallbackEncoding,
-    decodeMode(options) === 'strict' || options?.fatal === true
+  return decodeCharset(
+    bytes,
+    stringOption('encoding', encoding),
+    textPolicy(decodeMode(options), options)
   );
+}
+
+export function textPolicy(mode: DecodeMode, options?: TextDecodeOptions) {
+  const fatal = booleanOption('fatal', options?.fatal);
+  return {
+    fallback: stringOption('fallbackEncoding', options?.fallbackEncoding),
+    fatal: mode === 'strict' || fatal === true,
+  };
+}
+
+export function decodeCharset(
+  bytes: Uint8Array,
+  encoding: string | undefined,
+  { fallback, fatal }: ReturnType<typeof textPolicy>
+): string {
+  const decoder = getTextDecoder(encoding, fallback, fatal);
   if (!decoder) {
     throw new RangeError(
-      `Unsupported encoding: ${options?.fallbackEncoding || encoding}`
+      `Unsupported encoding: ${displayLabel(fallback || encoding || '')}`
     );
   }
   return decoder.decode(bytes);

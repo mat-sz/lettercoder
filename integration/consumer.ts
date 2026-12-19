@@ -10,6 +10,7 @@ import {
   type BodyDecodeOptions,
   type BodyDecoder,
   type DecodeOptions,
+  type DecodedBytes,
 } from 'lettercoder';
 
 const strict: DecodeOptions = { mode: 'strict' };
@@ -21,7 +22,7 @@ if (decodeTransferEncoding(view, 'binary') !== view)
 
 const base64: BodyDecoder = createBase64Decoder(strict);
 const qp = createQuotedPrintableDecoder();
-const bytes: Uint8Array<ArrayBuffer>[] = [
+const bytes: DecodedBytes[] = [
   decodeBase64(view),
   decodeQuotedPrintable('=62'),
   decodeTransferEncoding('Yw==', 'Base64', strict),

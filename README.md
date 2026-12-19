@@ -46,7 +46,7 @@ decodeQuotedPrintable('price=3D5', 'utf-8', { mode: 'strict' }); // price=5
 decodeTransferEncoding('YQ', 'base64', { mode: 'permissive' }); // Uint8Array [97]
 ```
 
-For byte output, pass options as the second argument to the format-specific decoders. You can also pass a missing charset as `null` or `undefined` and supply options as the third argument. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. The streaming factories take options when you create the decoder.
+For byte output, pass options as the second argument to the format-specific decoders. You can also pass a missing charset as `null` or `undefined` and supply options as the third argument. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. With a charset, you can also pass `fallbackEncoding` or set `fatal: true` to validate text while keeping permissive transfer decoding. The streaming factories take options when you create the decoder.
 
 ### String with mixed MIME words and regular words (RFC 2047)
 
@@ -97,7 +97,15 @@ Exceeding either limit throws `DecodeLimitError` in both modes. Its `limit` prop
 
 Decode MIME words **after** parsing the header structure. By default, words that would introduce CR, LF, NUL, other C0 controls except tab, DEL, C1 controls or Unicode line and paragraph separators stay encoded. The check runs after charset conversion. Unsafe controls in plain text are rejected in both modes. Strict mode also throws when an encoded word decodes to an unsafe control.
 
-For inspection of raw malformed headers, `{ allowUnsafeControls: true }` permits controls in permissive output. Setting `rejectUnsafeControls: false` permits plain controls but still preserves encoded words that decode to controls. Do not insert inspection output into a header. Always serialize outgoing headers with a header serializer.
+Use `unsafeControls` to choose how permissive decoding handles unsafe controls.
+
+| Value                  | Plain text       | Encoded word                    |
+| ---------------------- | ---------------- | ------------------------------- |
+| `'preserve'` (default) | Throws           | Keeps the original word encoded |
+| `'reject'`             | Throws           | Throws                          |
+| `'allow'`              | Returns controls | Decodes controls                |
+
+Use `'allow'` only for inspection. Never insert inspection output directly into a header. Always serialize outgoing headers with a header serializer. Strict mode always rejects unsafe controls. Bidi controls have a separate policy.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
@@ -108,7 +116,7 @@ decodeMimeWords(word, { mode: 'strict' }); // throws SyntaxError
 decodeMimeWords('plain\r\nBcc: other'); // throws SyntaxError
 ```
 
-Permissive decoding preserves existing safe plain text. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode always rejects them. `isMimeWord` checks syntax alone.
+The legacy options `allowUnsafeControls` and `rejectUnsafeControls` are deprecated. Replace `allowUnsafeControls: true` with `unsafeControls: 'allow'`. The legacy `rejectUnsafeControls: false` still permits plain controls while preserving unsafe encoded words. Combining either legacy flag with `unsafeControls` throws `TypeError`. `isMimeWord` checks syntax alone.
 
 Strict mode requires MIME whitespace around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace as word boundaries and LF-only folds.
 
@@ -127,7 +135,7 @@ const bytes = decodeTransferEncoding(input, 'base64');
 new TextDecoder().decode(bytes); // Hello
 ```
 
-`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Strict mode checks that 7bit input contains only ASCII bytes or code units. Unknown labels pass through in permissive mode and throw in strict mode or with `rejectUnknownTransferEncoding: true`. Charset conversion is a separate step.
+`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Under [RFC 2045 §§2.7–2.8](https://www.rfc-editor.org/rfc/rfc2045.html#section-2.7), strict 7bit and 8bit input must use CRLF line endings, contain no NULs and have at most 998 octets per line. A final unterminated line is allowed. String code units are limited to 127 for 7bit and 255 for 8bit. Missing and blank labels default to 7bit. Binary input has no line or character restrictions. Unknown labels pass through in permissive mode and throw in strict mode or with `rejectUnknownTransferEncoding: true`. Charset conversion is a separate step.
 
 `base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
 
@@ -170,7 +178,7 @@ const chunks = [decoder.write('caf=C'), decoder.write('3=A9='), decoder.end()];
 await new Blob(chunks).text(); // café=
 ```
 
-Consume the bytes from each `write()` as they arrive. Always call `end()` once and consume its bytes too. It flushes pending quoted-printable content and checks final Base64 padding. A failure can occur after earlier bytes were emitted. Discard the result if any call fails. The decoder closes on completion or error.
+For throughput, start with chunks of 4–64 KiB when the source lets you choose. Each write returns an independent byte array, so combining tiny writes reduces allocation overhead. Consume the bytes from each `write()` as they arrive. Always call `end()` once and consume its bytes too. It flushes pending quoted-printable content and checks final Base64 padding. A failure can occur after earlier bytes were emitted. Discard the result if any call fails. The decoder closes on completion or error.
 
 Base64 keeps only partial bits and padding state between writes. Quoted-printable also buffers trailing spaces and tabs until it can distinguish transport padding from literal content. For text output, use one streaming `TextDecoder` across chunks because a character can span multiple writes.
 
@@ -223,4 +231,4 @@ Each suite packs the library and installs the tarball into a temporary project o
 
 ## Benchmarks
 
-Run `yarn bench` to rebuild and measure Base64, quoted-printable and MIME decoding on the local Node.js runtime. The script reports median elapsed times, changes in ArrayBuffer memory, and retained heap after decoding subjects sliced from larger messages. Memory deltas vary with garbage collection and can be negative.
+Run `yarn bench` to rebuild and measure Base64, quoted-printable and MIME decoding on the local Node.js runtime. The suite includes quoted-printable chunk sizes and repeated unsupported charset labels. The script reports median elapsed times, changes in ArrayBuffer memory, and retained heap after decoding subjects sliced from larger messages. Memory deltas vary with garbage collection and can be negative.

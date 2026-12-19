@@ -1,4 +1,6 @@
 import {
+  booleanOption,
+  stringOption,
   DecodeLimitError,
   decodeMode,
   readLimit,
@@ -9,9 +11,11 @@ import { decodeQBytes } from './qp.js';
 import { getTextDecoder } from './text.js';
 
 export interface MimeWordOptions extends DecodeOptions {
-  /** Allow unsafe plain text and decoded controls for inspection only. */
+  /** Preserve unsafe words (default), reject all controls, or allow inspection. */
+  unsafeControls?: 'preserve' | 'reject' | 'allow';
+  /** @deprecated Use unsafeControls instead. */
   allowUnsafeControls?: boolean;
-  /** Reject unsafe controls in the complete result. Defaults to true. */
+  /** @deprecated Use unsafeControls instead. */
   rejectUnsafeControls?: boolean;
   /** Reject Unicode bidi controls in the complete result. Defaults to true. */
   rejectBidiControls?: boolean;
@@ -65,9 +69,9 @@ function copyText(value: string): string {
 
 function parseMimeWord(
   input: string,
-  options?: MimeWordOptions
+  allowOverlong = false
 ): ParsedMimeWord | undefined {
-  if (input.length > 75 && !options?.allowOverlongWords) {
+  if (input.length > 75 && !allowOverlong) {
     return;
   }
 
@@ -118,67 +122,112 @@ function checkHeaderText(text: string): string {
   return text;
 }
 
+function controlPolicy(strict: boolean, options?: MimeWordOptions) {
+  const controls = options?.unsafeControls;
+  const allow = booleanOption(
+    'allowUnsafeControls',
+    options?.allowUnsafeControls
+  );
+  const reject = booleanOption(
+    'rejectUnsafeControls',
+    options?.rejectUnsafeControls
+  );
+  if (controls !== undefined) {
+    if (
+      controls !== 'preserve' &&
+      controls !== 'reject' &&
+      controls !== 'allow'
+    )
+      throw new TypeError(
+        'Expected unsafeControls to be preserve, reject or allow'
+      );
+    if (allow !== undefined || reject !== undefined)
+      throw new TypeError(
+        'Cannot combine unsafeControls with legacy control options'
+      );
+  }
+  if (strict) return 'reject';
+  if (controls !== undefined) return controls;
+  // Only legacy callers can opt into inspecting raw controls while
+  // preserving unsafe encoded words.
+  if (allow) return reject ? 'reject' : 'allow';
+  return reject === false ? 'allowPlain' : 'preserve';
+}
+
+function headerPolicy(input: string, options?: MimeWordOptions) {
+  const strict = decodeMode(options) === 'strict';
+  const maximum = readLimit('maxHeaderLength', options?.maxHeaderLength);
+  if (input.length > maximum)
+    throw new DecodeLimitError(maximum, 'maxHeaderLength');
+
+  const bidi = booleanOption('rejectBidiControls', options?.rejectBidiControls);
+  const onBidiControl = options?.onBidiControl;
+  if (onBidiControl !== undefined && typeof onBidiControl !== 'function')
+    throw new TypeError('Expected onBidiControl to be a function');
+
+  return {
+    strict,
+    maximum: readLimit('maxMimeWords', options?.maxMimeWords),
+    allowOverlong: booleanOption(
+      'allowOverlongWords',
+      options?.allowOverlongWords
+    ),
+    fallback: stringOption('fallbackEncoding', options?.fallbackEncoding),
+    controls: controlPolicy(strict, options),
+    rejectBidi: strict || bidi !== false,
+    onBidiControl,
+  };
+}
+
+type HeaderPolicy = ReturnType<typeof headerPolicy>;
+
+// RFC 2047 section 3 requires a return to ASCII within each encoded word.
+// TextDecoder checks the byte sequences but accepts a missing final reset.
+function checkAsciiReset(bytes: Uint8Array) {
+  const last = bytes.lastIndexOf(0x1b);
+  if (last !== -1 && (bytes[last + 1] !== 0x28 || bytes[last + 2] !== 0x42))
+    throw new SyntaxError('ISO-2022-JP word must end in ASCII mode');
+}
+
 function tryDecodeMimeWord(
   input: string,
-  strict: boolean,
-  options?: MimeWordOptions
+  policy: HeaderPolicy
 ): string | undefined {
-  const word = parseMimeWord(input, options);
+  const word = parseMimeWord(input, policy.allowOverlong);
   if (!word) {
-    if (strict && input.startsWith('=?'))
+    if (policy.strict && input.startsWith('=?'))
       throw new SyntaxError('Invalid MIME word');
     return;
   }
 
+  let text: string;
   try {
-    const decoder = getTextDecoder(
-      word.charset,
-      options?.fallbackEncoding,
-      true
-    );
+    const decoder = getTextDecoder(word.charset, policy.fallback, true);
     if (!decoder) {
-      if (strict) throw new RangeError('Unsupported MIME charset');
+      if (policy.strict) throw new RangeError('Unsupported MIME charset');
       return;
     }
-    const text = decoder.decode(word.decodeBytes(word.value));
-    if (strict) return checkHeaderText(text);
-    if (options?.allowUnsafeControls !== true && hasUnsafeControls(text))
-      return;
-    return text;
+    const bytes = word.decodeBytes(word.value);
+    if (policy.strict && decoder.encoding === 'iso-2022-jp')
+      checkAsciiReset(bytes);
+    text = decoder.decode(bytes);
   } catch (error) {
-    if (strict) throw error;
-    return undefined;
+    if (policy.strict) throw error;
+    return;
   }
+  if (policy.controls === 'reject') return checkHeaderText(text);
+  if (policy.controls !== 'allow' && hasUnsafeControls(text)) return;
+  return text;
 }
 
-function wordBudget(input: string, options?: MimeWordOptions) {
-  const maximum = readLimit('maxHeaderLength', options?.maxHeaderLength);
-  if (input.length > maximum)
-    throw new DecodeLimitError(maximum, 'maxHeaderLength');
-  return readLimit('maxMimeWords', options?.maxMimeWords);
-}
-
-function finishHeader(
-  text: string,
-  strict: boolean,
-  options?: MimeWordOptions
-) {
-  if (
-    strict ||
-    options?.rejectUnsafeControls === true ||
-    (options?.rejectUnsafeControls === undefined &&
-      options?.allowUnsafeControls !== true)
-  )
+function finishHeader(text: string, policy: HeaderPolicy) {
+  if (policy.controls === 'reject' || policy.controls === 'preserve')
     checkHeaderText(text);
-  if (
-    options?.onBidiControl ||
-    options?.rejectBidiControls !== false ||
-    strict
-  ) {
+  if (policy.onBidiControl || policy.rejectBidi) {
     const index = text.search(/\p{Bidi_Control}/u);
     if (index >= 0) {
-      options?.onBidiControl?.(text.charCodeAt(index), index);
-      if (strict || options?.rejectBidiControls !== false)
+      policy.onBidiControl?.(text.charCodeAt(index), index);
+      if (policy.rejectBidi)
         throw new SyntaxError('Bidi control character in header');
     }
   }
@@ -189,12 +238,11 @@ export function decodeMimeWord(
   input: string,
   options?: MimeWordOptions
 ): string {
-  const strict = decodeMode(options) === 'strict';
-  const maximum = wordBudget(input, options);
-  if (maximum === 0 && input.startsWith('=?'))
-    throw new DecodeLimitError(maximum, 'maxMimeWords');
-  const decoded = tryDecodeMimeWord(input, strict, options);
-  return finishHeader(decoded ?? copyText(input), strict, options);
+  const policy = headerPolicy(input, options);
+  if (policy.maximum === 0 && input.startsWith('=?'))
+    throw new DecodeLimitError(0, 'maxMimeWords');
+  const decoded = tryDecodeMimeWord(input, policy);
+  return finishHeader(decoded ?? copyText(input), policy);
 }
 
 // In permissive mode accept LF-only folds from normalized messages.
@@ -245,12 +293,12 @@ export function decodeMimeWords(
   input: string,
   options?: MimeWordOptions
 ): string {
-  const strict = decodeMode(options) === 'strict';
-  const maximum = wordBudget(input, options);
+  const policy = headerPolicy(input, options);
+  const { strict, maximum } = policy;
   let output = '';
   let lastDecodedEnd = 0;
   for (const { start, end } of wordSpans(input, strict, maximum)) {
-    const decoded = tryDecodeMimeWord(input.slice(start, end), strict, options);
+    const decoded = tryDecodeMimeWord(input.slice(start, end), policy);
     if (decoded === undefined) continue;
 
     // Omit only the separator between two successfully decoded words.
@@ -265,5 +313,5 @@ export function decodeMimeWords(
   }
 
   output += copyText(input.slice(lastDecodedEnd));
-  return finishHeader(output, strict, options);
+  return finishHeader(output, policy);
 }

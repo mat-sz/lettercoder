@@ -1,22 +1,25 @@
 import {
-  decodedLimit,
-  encodedLimit,
+  bodyPolicy,
   checkEncodedLength,
   DecodeLimitError,
-  decodeMode,
+  displayLabel,
+  stringOption,
   type BodyDecodeOptions,
 } from './policy.js';
-import { codeAt, type LettercoderInput } from './input.js';
+import { codeAt, type DecodedBytes, type LettercoderInput } from './input.js';
 import { decodeBase64Bytes } from './base64.js';
 import { decodeQuotedPrintableBytes } from './qp.js';
-import { decodeText } from './text.js';
+import { decodeCharset, textPolicy, type TextDecodeOptions } from './text.js';
 
 // A missing charset from a JavaScript mail parser may be null.
 function bodyOptions(
   encoding: string | BodyDecodeOptions | null | undefined,
   options?: BodyDecodeOptions
 ) {
-  return encoding != null && typeof encoding === 'object' ? encoding : options;
+  if (encoding == null || typeof encoding === 'string') return options;
+  if (typeof encoding !== 'object' || options !== undefined)
+    throw new TypeError('Expected a charset or a single options object');
+  return encoding;
 }
 
 /**
@@ -26,37 +29,28 @@ function bodyOptions(
 export function decodeBase64(
   input: LettercoderInput,
   options?: BodyDecodeOptions
-): Uint8Array<ArrayBuffer>;
+): DecodedBytes;
 export function decodeBase64(
   input: LettercoderInput,
   encoding: undefined | null,
   options?: BodyDecodeOptions
-): Uint8Array<ArrayBuffer>;
+): DecodedBytes;
 export function decodeBase64(
   input: LettercoderInput,
   encoding: string,
-  options?: BodyDecodeOptions
+  options?: BodyDecodeOptions & TextDecodeOptions
 ): string;
 export function decodeBase64(
   input: LettercoderInput,
   encoding?: string | null,
-  options?: BodyDecodeOptions
-): Uint8Array<ArrayBuffer> | string;
+  options?: BodyDecodeOptions & TextDecodeOptions
+): DecodedBytes | string;
 export function decodeBase64(
   input: LettercoderInput,
   encoding?: string | BodyDecodeOptions | null,
   options?: BodyDecodeOptions
 ) {
-  const policy = bodyOptions(encoding, options);
-  checkEncodedLength(input.length, encodedLimit(policy));
-  const bytes = decodeBase64Bytes(
-    input,
-    decodeMode(policy),
-    decodedLimit(policy)
-  );
-  return typeof encoding === 'string'
-    ? decodeText(bytes, encoding, policy)
-    : bytes;
+  return decodeBody(input, decodeBase64Bytes, encoding, options);
 }
 
 /**
@@ -66,37 +60,71 @@ export function decodeBase64(
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   options?: BodyDecodeOptions
-): Uint8Array<ArrayBuffer>;
+): DecodedBytes;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding: undefined | null,
   options?: BodyDecodeOptions
-): Uint8Array<ArrayBuffer>;
+): DecodedBytes;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding: string,
-  options?: BodyDecodeOptions
+  options?: BodyDecodeOptions & TextDecodeOptions
 ): string;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding?: string | null,
-  options?: BodyDecodeOptions
-): string | Uint8Array<ArrayBuffer>;
+  options?: BodyDecodeOptions & TextDecodeOptions
+): string | DecodedBytes;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
   encoding?: string | BodyDecodeOptions | null,
   options?: BodyDecodeOptions
 ) {
-  const policy = bodyOptions(encoding, options);
-  checkEncodedLength(input.length, encodedLimit(policy));
-  const bytes = decodeQuotedPrintableBytes(
-    input,
-    decodeMode(policy),
-    decodedLimit(policy)
-  );
-  if (typeof encoding === 'string') return decodeText(bytes, encoding, policy);
-  // A small byte result should not retain the entire input-sized buffer.
-  return bytes.length === bytes.buffer.byteLength ? bytes : bytes.slice();
+  return decodeBody(input, decodeQuotedPrintableBytes, encoding, options);
+}
+
+function decodeBody(
+  input: LettercoderInput,
+  decode: typeof decodeQuotedPrintableBytes,
+  encoding?: string | BodyDecodeOptions | null,
+  options?: BodyDecodeOptions
+) {
+  const policy = bodyPolicy(bodyOptions(encoding, options));
+  checkEncodedLength(input.length, policy.maxEncodedLength);
+  if (typeof encoding === 'string') {
+    const text = textPolicy(policy.mode, options);
+    // The text decoder can consume a view into a larger working buffer.
+    return decodeCharset(
+      decode(input, policy.mode, policy.maxDecodedBytes, false),
+      encoding,
+      text
+    );
+  }
+  return decode(input, policy.mode, policy.maxDecodedBytes);
+}
+
+// RFC 2045 sections 2.7 and 2.8 count octets between CRLF pairs.
+function validateIdentity(input: LettercoderInput, eightBit: boolean) {
+  const highest = eightBit ? 255 : 127;
+  let length = 0;
+  for (let i = 0; i < input.length; i++) {
+    const code = codeAt(input, i);
+    if (code === 13 && i + 1 < input.length && codeAt(input, i + 1) === 10) {
+      length = 0;
+      i++;
+    } else if (
+      code === 0 ||
+      code > highest ||
+      code === 10 ||
+      code === 13 ||
+      ++length > 998
+    ) {
+      throw new SyntaxError(
+        eightBit ? 'Invalid 8bit body' : 'Invalid 7bit body'
+      );
+    }
+  }
 }
 
 type Whitespace = ' ' | '\t' | '\r' | '\n';
@@ -109,10 +137,10 @@ type NormalizeLabel<S extends string> = S extends `${Whitespace}${infer Rest}`
 // Only the two decoding branches allocate. A dynamic label can also return
 // the original view, including its backing buffer and any subclass methods.
 type TransferResult<Input, Label> = Label extends 'base64' | 'quoted-printable'
-  ? Uint8Array<ArrayBuffer>
+  ? DecodedBytes
   : Label extends '7bit' | '8bit' | 'binary' | ''
     ? Input
-    : Input | Uint8Array<ArrayBuffer>;
+    : Input | DecodedBytes;
 
 /** Decode MIME transfer encoding only. Identity and unknown encodings pass through. */
 export function decodeTransferEncoding<T extends LettercoderInput>(
@@ -132,37 +160,37 @@ export function decodeTransferEncoding<T extends LettercoderInput>(
   input: T,
   transferEncoding?: string,
   options?: BodyDecodeOptions
-): T | Uint8Array<ArrayBuffer>;
+): T | DecodedBytes;
 export function decodeTransferEncoding(
   input: LettercoderInput,
   transferEncoding?: string,
   options?: BodyDecodeOptions
 ): LettercoderInput {
-  const label = transferEncoding?.trim().toLowerCase();
-  switch (label) {
-    case 'base64':
-      return decodeBase64(input, options);
-    case 'quoted-printable':
-      return decodeQuotedPrintable(input, options);
-    default: {
-      const strict = decodeMode(options) === 'strict';
-      const maximum = decodedLimit(options);
-      checkEncodedLength(input.length, encodedLimit(options));
-      if (input.length > maximum) throw new DecodeLimitError(maximum);
-      if (
-        label &&
-        label !== '7bit' &&
-        label !== '8bit' &&
-        label !== 'binary' &&
-        (strict || options?.rejectUnknownTransferEncoding)
-      )
-        throw new RangeError(`Unsupported transfer encoding: ${label}`);
-      if (strict && label === '7bit') {
-        for (let i = 0; i < input.length; i++)
-          if (codeAt(input, i) > 127)
-            throw new SyntaxError('Invalid 7bit body');
-      }
-      return input;
-    }
+  const label =
+    stringOption('transferEncoding', transferEncoding)?.trim().toLowerCase() ||
+    '7bit';
+  if (label === 'base64' || label === 'quoted-printable')
+    return decodeBody(
+      input,
+      label === 'base64' ? decodeBase64Bytes : decodeQuotedPrintableBytes,
+      undefined,
+      options
+    );
+
+  const policy = bodyPolicy(options);
+  checkEncodedLength(input.length, policy.maxEncodedLength);
+  if (input.length > policy.maxDecodedBytes)
+    throw new DecodeLimitError(policy.maxDecodedBytes);
+  const strict = policy.mode === 'strict';
+  if (label === '7bit' || label === '8bit') {
+    if (strict) validateIdentity(input, label === '8bit');
+  } else if (
+    label !== 'binary' &&
+    (strict || policy.rejectUnknownTransferEncoding)
+  ) {
+    throw new RangeError(
+      `Unsupported transfer encoding: ${displayLabel(label)}`
+    );
   }
+  return input;
 }
