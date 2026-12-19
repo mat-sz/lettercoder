@@ -1,4 +1,10 @@
-export { decodeBase64, decodeQuotedPrintable } from './body.js';
+export type { LettercoderInput } from './input.js';
+export { base64DecodedLength } from './base64.js';
+export {
+  decodeBase64,
+  decodeQuotedPrintable,
+  decodeTransferEncoding,
+} from './body.js';
 export { decodeText, type TextDecodeOptions } from './text.js';
 export {
   decodeMimeWord,

@@ -1,3 +1,5 @@
+import { codeAt, type LettercoderInput } from './input.js';
+
 const CHAR_SPACE = 0x20;
 const CHAR_TAB = 0x09;
 const CHAR_CR = 0x0d;
@@ -12,9 +14,9 @@ for (let i = 0; i < 6; i++) {
   HEX_DIGITS[0x61 + i] = 10 + i;
 }
 
-function hexByte(input: string, offset: number): number {
-  const high = HEX_DIGITS[input.charCodeAt(offset)];
-  const low = HEX_DIGITS[input.charCodeAt(offset + 1)];
+function hexByte(input: LettercoderInput, offset: number): number {
+  const high = HEX_DIGITS[codeAt(input, offset)];
+  const low = HEX_DIGITS[codeAt(input, offset + 1)];
   // Missing or non-ASCII digits fall outside the table and fail these checks.
   return high >= 0 && low >= 0 ? (high << 4) | low : -1;
 }
@@ -24,7 +26,7 @@ export function decodeQBytes(input: string): Uint8Array {
   const bytes = new Uint8Array(input.length);
   let written = 0;
   for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
+    const code = codeAt(input, i);
     if (code === CHAR_EQUALS) {
       bytes[written++] = hexByte(input, i + 1);
       i += 2;
@@ -35,14 +37,16 @@ export function decodeQBytes(input: string): Uint8Array {
   return written === bytes.length ? bytes : bytes.subarray(0, written);
 }
 
-export function decodeQuotedPrintableBytes(input: string): Uint8Array {
+export function decodeQuotedPrintableBytes(
+  input: LettercoderInput
+): Uint8Array {
   const bytes = new Uint8Array(input.length);
   let written = 0;
   let contentEnd = 0;
   let pendingEquals = false;
 
   for (let i = 0; i < input.length; i++) {
-    let code = input.charCodeAt(i);
+    let code = codeAt(input, i);
 
     // Literal spaces and tabs are padding only if the line ends here.
     if (code === CHAR_SPACE || code === CHAR_TAB) {
@@ -50,7 +54,7 @@ export function decodeQuotedPrintableBytes(input: string): Uint8Array {
       continue;
     }
 
-    const crlf = code === CHAR_CR && input.charCodeAt(i + 1) === CHAR_LF;
+    const crlf = code === CHAR_CR && codeAt(input, i + 1) === CHAR_LF;
     if (crlf || code === CHAR_LF) {
       if (crlf) i++;
       // Only a literal '=' can mark a soft break, never an encoded '=3D'.

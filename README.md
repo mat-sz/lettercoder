@@ -48,6 +48,23 @@ import { decodeMimeWords } from 'lettercoder';
 decodeMimeWords('=?x-unknown?Q?caf=C3=A9?=', { fallbackEncoding: 'utf-8' }); // café
 ```
 
+### Transfer encoding
+
+`decodeBase64`, `decodeQuotedPrintable`, and `decodeTransferEncoding` accept a string or a `Uint8Array`, including Node.js buffers and subarray views. The two format-specific decoders still return bytes by default and text when you supply a charset.
+
+```ts
+import { base64DecodedLength, decodeTransferEncoding } from 'lettercoder';
+
+const input = new TextEncoder().encode('SGVs bG8=');
+base64DecodedLength(input); // 5
+const bytes = decodeTransferEncoding(input, 'base64');
+new TextDecoder().decode(bytes); // Hello
+```
+
+`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit, binary and unknown encodings return the original input unchanged, including the same byte view. Charset conversion is a separate step.
+
+`base64DecodedLength` estimates output size without allocating the decoded body. It ignores whitespace and stops at padding. Use it for sizing valid data, not for input validation. The byte decoder rejects invalid alphabet characters and padding. String input retains the existing Base64 decoder behavior.
+
 ### Base64 bodies (RFC 2045)
 
 ```ts
