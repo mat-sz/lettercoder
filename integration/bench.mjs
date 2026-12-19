@@ -66,23 +66,25 @@ for (const length of [1, 32, 4096]) {
     return { length: total + decoder.end().length };
   });
 }
+// These headers exceed the default limits on purpose.
+const unlimited = { maxHeaderLength: Infinity, maxMimeWords: Infinity };
 for (const distinct of [127, 128, 256, 257]) {
   const repeated = Array.from(
     { length: 4096 },
     (_, i) => '=?x-' + (i % distinct) + '?Q?A?='
   ).join(' ');
   measure('Repeated unknown labels, distinct ' + distinct, () =>
-    decodeMimeWords(repeated)
+    decodeMimeWords(repeated, unlimited)
   );
 }
 const header = Array.from(
   { length: 4096 },
   (_, i) => '=?x-' + i + '?Q?A?='
 ).join(' ');
-measure('Unknown labels', () => decodeMimeWords(header));
+measure('Unknown labels', () => decodeMimeWords(header, unlimited));
 measure('Unknown labels, capped', () => {
   try {
-    return decodeMimeWords(header, { maxMimeWords: 128 });
+    return decodeMimeWords(header, { ...unlimited, maxMimeWords: 128 });
   } catch (error) {
     if (!(error instanceof DecodeLimitError)) throw error;
     return '';

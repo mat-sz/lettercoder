@@ -6,6 +6,12 @@ import {
   decodeText,
 } from '../src/index.js';
 
+// Invalid byte sequences for a charset, reported without a byte position.
+const CHARSET_DATA = expect.objectContaining({
+  name: 'DecodeSyntaxError',
+  code: 'CHARSET_DATA',
+});
+
 describe('body decoder return types', () => {
   it.each([
     { decode: decodeQuotedPrintable, input: '=41' },
@@ -18,7 +24,8 @@ describe('body decoder return types', () => {
       expect(bytes).toEqual(new Uint8Array([65]));
       expect(decode(input)).toEqual(bytes);
       expect(text).toBe('A');
-      expect(() => decode(input, '')).toThrow(RangeError);
+      // A blank charset parameter means the same as a missing one.
+      expect(decode(input, '')).toBe('A');
       expect(() => decode(input, 'x-unknown')).toThrow(RangeError);
     }
   );
@@ -31,10 +38,10 @@ describe('charset fallback', () => {
     );
     expect(() =>
       decodeQuotedPrintable('=FF', 'utf-8', { fatal: true })
-    ).toThrow(TypeError);
+    ).toThrow(CHARSET_DATA);
     expect(() =>
       decodeBase64('/w==', 'utf-8', { mode: 'strict', fatal: false })
-    ).toThrow(TypeError);
+    ).toThrow(CHARSET_DATA);
   });
 
   const options = { fallbackEncoding: 'utf-8' };
@@ -114,7 +121,7 @@ describe('charset decoder cache', () => {
     const invalid = new Uint8Array([0xc3]);
     expect(decodeText(invalid, 'utf-8')).toBe('�');
     expect(() => decodeText(invalid, 'utf-8', { fatal: true })).toThrow(
-      TypeError
+      CHARSET_DATA
     );
     expect(decodeMimeWord('=?UTF-8?Q?=C3=A9?=')).toBe('é');
     expect(decodeText(invalid, 'utf-8')).toBe('�');
@@ -187,7 +194,7 @@ describe('US-ASCII', () => {
       const bytes = new Uint8Array([0, 65, 127, 128, 195, 169, 255]);
       expect(decodeText(bytes, label)).toBe('\0A\x7f����');
       expect(() => decodeText(bytes, label, { fatal: true })).toThrow(
-        TypeError
+        CHARSET_DATA
       );
       expect(decodeText(bytes, label)).toBe('\0A\x7f����');
       expect(decodeText(bytes.subarray(0, 3), label, { fatal: true })).toBe(
@@ -246,7 +253,7 @@ describe('MIME UTF-16 byte order', () => {
       expect(decodeQuotedPrintable(input, 'utf-16')).toBe('�');
       expect(() =>
         decodeQuotedPrintable(input, 'utf-16', { mode: 'strict' })
-      ).toThrow(TypeError);
+      ).toThrow(CHARSET_DATA);
     }
   });
 });

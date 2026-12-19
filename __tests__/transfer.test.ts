@@ -54,7 +54,7 @@ describe('transfer encoding', () => {
     expect(decodeTransferEncoding(input, 'Quoted-Printable')).toEqual(expected);
   });
 
-  it.each([undefined, '7bit', '8bit', 'binary', 'x-unknown'])(
+  it.each([undefined, '7bit', '8bit', 'binary'])(
     'passes %s through unchanged',
     encoding => {
       const inputs: LettercoderInput[] = ['=41', new Uint8Array([0, 255, 1])];
@@ -63,6 +63,18 @@ describe('transfer encoding', () => {
       }
     }
   );
+
+  it('rejects unknown labels by default and passes them through on request', () => {
+    const passThrough = { rejectUnknownTransferEncoding: false };
+    for (const input of ['=41', new Uint8Array([0, 255, 1])]) {
+      expect(() => decodeTransferEncoding(input, 'x-unknown')).toThrow(
+        /Unsupported transfer encoding: x-unknown/
+      );
+      expect(decodeTransferEncoding(input, 'x-unknown', passThrough)).toBe(
+        input
+      );
+    }
+  });
 
   it('rejects non-ASCII 7bit input in strict mode', () => {
     for (const input of ['A\u0080', 'A\ud800', Uint8Array.of(65, 128)]) {
@@ -120,7 +132,9 @@ it('preserves the input type for identity transfers and narrows decoded labels',
   expect(new Blob(decoded).size).toBe(7);
 
   function transfer(label: string | undefined) {
-    return decodeTransferEncoding(view, label);
+    return decodeTransferEncoding(view, label, {
+      rejectUnknownTransferEncoding: false,
+    });
   }
   const dynamic: typeof view | Uint8Array<ArrayBuffer> = transfer('x-custom');
   expect(dynamic).toBe(view);

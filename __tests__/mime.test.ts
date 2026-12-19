@@ -5,6 +5,8 @@ import {
   UNTRUSTED_HEADER_OPTIONS,
 } from '../src/index.js';
 
+const unlimited = { maxHeaderLength: Infinity, maxMimeWords: Infinity };
+
 function expectPreservedWord(input: string) {
   expect(decodeMimeWord(input, { allowUnsafeControls: true })).toBe(input);
   const header = `=?utf-8?Q?one?=  ${input}\t=?utf-8?B?dHdv?= =?utf-8?Q?!?=`;
@@ -141,6 +143,7 @@ describe('MIME word recovery', () => {
     expect(
       decodeMimeWords(Array(2048).fill(pair).join('\r\n '), {
         allowUnsafeControls: true,
+        ...unlimited,
       })
     ).toBe('A\0B'.repeat(2048));
   });
@@ -158,7 +161,7 @@ it.each(['YR==', 'YWJ='])(
 it('scans long folds and preserves separators with invalid endings', () => {
   const word = '=?utf-8?Q?A?=';
   const folds = '\r\n \n\t'.repeat(100_000);
-  expect(decodeMimeWords(word + folds + word)).toBe('AA');
+  expect(decodeMimeWords(word + folds + word, unlimited)).toBe('AA');
   for (const gap of [
     '\r',
     ' \r\n',
@@ -168,7 +171,10 @@ it('scans long folds and preserves separators with invalid endings', () => {
     folds + '\n',
   ]) {
     expect(
-      decodeMimeWords(word + gap + word, { allowUnsafeControls: true })
+      decodeMimeWords(word + gap + word, {
+        allowUnsafeControls: true,
+        ...unlimited,
+      })
     ).toBe('A' + gap + 'A');
   }
 });
@@ -199,7 +205,7 @@ describe('header processing limits', () => {
         -1,
         0.5,
         NaN,
-        Infinity,
+        -Infinity,
         Number.MAX_SAFE_INTEGER + 1,
       ]) {
         expect(() => decode('', { maxMimeWords: value })).toThrow(RangeError);

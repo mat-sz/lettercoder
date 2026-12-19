@@ -5,12 +5,14 @@ import {
   DecodeLimitError,
   DecodeSyntaxError,
   decodeMode,
+  own,
   readLimit,
   type DecodeOptions,
 } from './policy.js';
 import { decodeBase64Bytes, isBase64Word } from './base64.js';
 import { decodeQBytes } from './qp.js';
-import { getTextDecoder } from './text.js';
+import { charsetAllowlist, getTextDecoder, runDecoder } from './text.js';
+import { invisibleIndex } from './invisible.js';
 
 export interface MimeWordOptions extends DecodeOptions {
   /** Preserve unsafe words (default), reject all controls, or allow inspection. */
@@ -21,23 +23,44 @@ export interface MimeWordOptions extends DecodeOptions {
   rejectUnsafeControls?: boolean;
   /** Reject Unicode bidi controls in the complete result. Defaults to true. */
   rejectBidiControls?: boolean;
-  /** Try this charset for unsupported labels. By default the word is preserved. */
+  /**
+   * Reject invisible (default-ignorable) characters in the complete result,
+   * such as zero-width spaces, soft hyphens, fillers and tag characters.
+   * Joiners and variation selectors are allowed after emoji and letters of
+   * non-Latin scripts, and tag characters inside subdivision flags. Bidi
+   * controls have their own option. Defaults to false.
+   */
+  rejectInvisibleCharacters?: boolean;
+  /** Try this charset for unsupported or disallowed labels. By default the word is preserved. */
   fallbackEncoding?: string;
+  /** Only decode words in these charsets. See TextDecodeOptions.allowedCharsets. */
+  allowedCharsets?: readonly string[];
   /** Accept encoded words beyond the RFC 2047 limit of 75 characters. */
   allowOverlongWords?: boolean;
-  /** Maximum raw header length in UTF-16 code units. */
+  /**
+   * Maximum raw header length in UTF-16 code units. Defaults to 8192.
+   * Pass Infinity to remove the limit.
+   */
   maxHeaderLength?: number;
-  /** Count all candidate words, including malformed and unknown ones. */
+  /**
+   * Count all candidate words, including malformed and unknown ones.
+   * Defaults to 128. Pass Infinity to remove the limit.
+   */
   maxMimeWords?: number;
   /** Called once for the first Unicode bidi control in the resulting text. */
   onBidiControl?: (codePoint: number, index: number) => void;
+  /** Called once for the first invisible character in the resulting text. */
+  onInvisibleCharacter?: (codePoint: number, index: number) => void;
 }
+
+export const DEFAULT_MAX_HEADER_LENGTH = 8192;
+export const DEFAULT_MAX_MIME_WORDS = 128;
 
 /** Conservative limits and validation for untrusted headers. */
 export const UNTRUSTED_HEADER_OPTIONS = Object.freeze({
   mode: 'strict' as const,
-  maxHeaderLength: 8192,
-  maxMimeWords: 128,
+  maxHeaderLength: DEFAULT_MAX_HEADER_LENGTH,
+  maxMimeWords: DEFAULT_MAX_MIME_WORDS,
   unsafeControls: 'reject' as const,
   rejectBidiControls: true,
 });
@@ -123,11 +146,11 @@ function unsafeIndex(text: string) {
 function legacyControls(options?: MimeWordOptions) {
   const allow = booleanOption(
     'allowUnsafeControls',
-    options?.allowUnsafeControls
+    own(options, 'allowUnsafeControls')
   );
   const reject = booleanOption(
     'rejectUnsafeControls',
-    options?.rejectUnsafeControls
+    own(options, 'rejectUnsafeControls')
   );
   if (allow === undefined && reject === undefined) return;
   if (allow) return reject ? 'reject' : 'allow';
@@ -135,7 +158,7 @@ function legacyControls(options?: MimeWordOptions) {
 }
 
 function controlPolicy(strict: boolean, options?: MimeWordOptions) {
-  const controls = options?.unsafeControls;
+  const controls = own(options, 'unsafeControls');
   const legacy = legacyControls(options);
   if (controls !== undefined) {
     if (
@@ -154,29 +177,57 @@ function controlPolicy(strict: boolean, options?: MimeWordOptions) {
   return strict ? 'reject' : (controls ?? legacy ?? 'preserve');
 }
 
+function callbackOption<K extends 'onBidiControl' | 'onInvisibleCharacter'>(
+  options: MimeWordOptions | undefined,
+  name: K
+): MimeWordOptions[K] {
+  const callback = own(options, name);
+  if (callback !== undefined && typeof callback !== 'function')
+    throw new TypeError(`Expected ${name} to be a function`);
+  return callback;
+}
+
 function headerPolicy(input: string, options?: MimeWordOptions) {
   checkHeader(input);
   const strict = decodeMode(options) === 'strict';
-  const maximum = readLimit('maxHeaderLength', options?.maxHeaderLength);
+  const maximum = readLimit(
+    'maxHeaderLength',
+    own(options, 'maxHeaderLength'),
+    DEFAULT_MAX_HEADER_LENGTH
+  );
   if (input.length > maximum)
     throw new DecodeLimitError(maximum, 'maxHeaderLength');
 
-  const bidi = booleanOption('rejectBidiControls', options?.rejectBidiControls);
-  const onBidiControl = options?.onBidiControl;
-  if (onBidiControl !== undefined && typeof onBidiControl !== 'function')
-    throw new TypeError('Expected onBidiControl to be a function');
+  const bidi = booleanOption(
+    'rejectBidiControls',
+    own(options, 'rejectBidiControls')
+  );
 
   return {
     strict,
-    maximum: readLimit('maxMimeWords', options?.maxMimeWords),
+    maximum: readLimit(
+      'maxMimeWords',
+      own(options, 'maxMimeWords'),
+      DEFAULT_MAX_MIME_WORDS
+    ),
     allowOverlong: booleanOption(
       'allowOverlongWords',
-      options?.allowOverlongWords
+      own(options, 'allowOverlongWords')
     ),
-    fallback: stringOption('fallbackEncoding', options?.fallbackEncoding),
+    fallback: stringOption(
+      'fallbackEncoding',
+      own(options, 'fallbackEncoding')
+    ),
+    allowed: charsetAllowlist(own(options, 'allowedCharsets')),
     controls: controlPolicy(strict, options),
     rejectBidi: strict || bidi !== false,
-    onBidiControl,
+    onBidiControl: callbackOption(options, 'onBidiControl'),
+    rejectInvisible:
+      booleanOption(
+        'rejectInvisibleCharacters',
+        own(options, 'rejectInvisibleCharacters')
+      ) === true,
+    onInvisibleCharacter: callbackOption(options, 'onInvisibleCharacter'),
   };
 }
 
@@ -204,15 +255,25 @@ function tryDecodeMimeWord(
 
   let text: string;
   try {
-    const decoder = getTextDecoder(word.charset, policy.fallback, true);
+    const decoder = getTextDecoder(
+      word.charset,
+      policy.fallback,
+      true,
+      policy.allowed
+    );
     if (!decoder) {
-      if (policy.strict) throw new RangeError('Unsupported MIME charset');
+      if (policy.strict)
+        throw new RangeError(
+          policy.allowed && getTextDecoder(word.charset, undefined, true)
+            ? 'Disallowed MIME charset'
+            : 'Unsupported MIME charset'
+        );
       return;
     }
     const bytes = word.decodeBytes(word.value);
     if (policy.strict && decoder.encoding === 'iso-2022-jp')
       checkAsciiReset(bytes, offset);
-    text = decoder.decode(bytes);
+    text = runDecoder(decoder, bytes, true, offset);
   } catch (error) {
     if (policy.strict) throw error;
     return;
@@ -237,6 +298,14 @@ function finishHeader(text: string, policy: HeaderPolicy) {
       policy.onBidiControl?.(text.charCodeAt(index), index);
       if (policy.rejectBidi)
         throw new DecodeSyntaxError('HEADER_BIDI', index, 'output');
+    }
+  }
+  if (policy.onInvisibleCharacter || policy.rejectInvisible) {
+    const index = invisibleIndex(text);
+    if (index >= 0) {
+      policy.onInvisibleCharacter?.(text.codePointAt(index)!, index);
+      if (policy.rejectInvisible)
+        throw new DecodeSyntaxError('HEADER_INVISIBLE', index, 'output');
     }
   }
   return text;

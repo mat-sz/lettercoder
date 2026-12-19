@@ -13,7 +13,7 @@ const zero = { maxDecodedBytes: 0 };
 const one = { maxDecodedBytes: 1 };
 
 describe('transfer-decoded byte limits', () => {
-  it.each([-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+  it.each([-1, 0.1, NaN, -Infinity, Number.MAX_SAFE_INTEGER + 1])(
     'rejects an invalid maximum %j before decoding',
     maxDecodedBytes => {
       const options = { maxDecodedBytes };
@@ -109,7 +109,14 @@ describe('transfer-decoded byte limits', () => {
   });
 
   it('rejects unknown transfer labels when requested or in strict mode', () => {
-    expect(decodeTransferEncoding('YQ==', 'base-64')).toBe('YQ==');
+    expect(() => decodeTransferEncoding('YQ==', 'base-64')).toThrow(
+      /Unsupported transfer encoding/
+    );
+    expect(
+      decodeTransferEncoding('YQ==', 'base-64', {
+        rejectUnknownTransferEncoding: false,
+      })
+    ).toBe('YQ==');
     expect(() =>
       decodeTransferEncoding('YQ==', 'base-64', { mode: 'strict' })
     ).toThrow(/Unsupported transfer encoding/);
@@ -138,7 +145,7 @@ describe('transfer-decoded byte limits', () => {
     expect(stream.write('=\r\n')).toHaveLength(0);
     expect(() => stream.write('=')).toThrow(DecodeLimitError);
     expect(() => stream.end()).toThrow(/closed/);
-    for (const invalid of [-1, 0.5, Infinity]) {
+    for (const invalid of [-1, 0.5, -Infinity]) {
       expect(() => createBase64Decoder({ maxEncodedLength: invalid })).toThrow(
         RangeError
       );

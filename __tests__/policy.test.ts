@@ -13,6 +13,12 @@ import {
   type BodyDecoder,
 } from '../src/index.js';
 
+// Invalid byte sequences for a charset, reported without a byte position.
+const CHARSET_DATA = expect.objectContaining({
+  name: 'DecodeSyntaxError',
+  code: 'CHARSET_DATA',
+});
+
 const strict = { mode: 'strict' } as const;
 const permissive = { mode: 'permissive' } as const;
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -166,16 +172,18 @@ describe('charset and header policy', () => {
   it('propagates fatal charset validation through both body decoders', () => {
     const bytes = new Uint8Array([128, 255]);
     expect(decodeText(bytes, 'ascii')).toBe('��');
-    expect(() => decodeText(bytes, 'US-ASCII', strict)).toThrow(TypeError);
+    expect(() => decodeText(bytes, 'US-ASCII', strict)).toThrow(CHARSET_DATA);
     expect(() =>
       decodeText(bytes, 'ascii', { ...permissive, fatal: true })
-    ).toThrow(TypeError);
+    ).toThrow(CHARSET_DATA);
     expect(() =>
       decodeText(bytes, 'x-unknown', { ...strict, fallbackEncoding: 'ascii' })
-    ).toThrow(TypeError);
-    expect(() => decodeBase64('gP8=', 'us-ascii', strict)).toThrow(TypeError);
+    ).toThrow(CHARSET_DATA);
+    expect(() => decodeBase64('gP8=', 'us-ascii', strict)).toThrow(
+      CHARSET_DATA
+    );
     expect(() => decodeQuotedPrintable('=FF', 'ASCII', strict)).toThrow(
-      TypeError
+      CHARSET_DATA
     );
     expect(decodeBase64('gP8=', 'us-ascii')).toBe('��');
   });
@@ -227,7 +235,7 @@ describe('charset and header policy', () => {
   });
 
   it.each([
-    ['=?ascii?Q?=FF?=', TypeError],
+    ['=?ascii?Q?=FF?=', CHARSET_DATA],
     ['=?utf-8?B?YR==?=', SyntaxError],
     ['=?utf-8?Q?=ZZ?=', SyntaxError],
     ['=?unknown?Q?hello?=', RangeError],

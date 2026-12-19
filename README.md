@@ -40,7 +40,9 @@ const bytes = decodeTransferEncoding(
 );
 ```
 
-By default, size and word-count limits are unlimited. A large input can consume substantial CPU and memory even when it produces little output. Set both encoded and decoded limits, and apply a separate cumulative budget across parts of the same message.
+Without options, decoding is permissive but bounded. Bodies are limited to 16 MiB decoded and 24 MiB encoded, unknown transfer encodings are rejected, and headers are limited to 8192 code units and 128 candidate words. The presets add strict validation. Pass `Infinity` to remove a limit, for example for a trusted attachment larger than 16 MiB. Apply a separate cumulative budget across parts of the same message.
+
+Options are read from the object's own properties only. Inherited values, including any added to `Object.prototype`, are ignored, so prototype pollution elsewhere in an application cannot loosen decoding policy. Options built with `Object.create(defaults)` therefore have no effect: spread them instead (`{ ...defaults, mode: 'strict' }`).
 
 ### Decoding policies
 
@@ -50,10 +52,10 @@ By default, size and word-count limits are unlimited. A large input can consume 
 | ------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Base64 body                                | Skips stray non-alphabet characters and accepts omitted padding | Rejects stray characters and missing padding                                                                                                   |
 | Quoted-printable body                      | Preserves malformed escapes and literal bytes                   | Rejects malformed escapes, lowercase hex escapes, lines over 76 characters, bare CR or LF, and unescaped bytes outside printable ASCII and tab |
-| Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `TypeError`                                                                                                                             |
+| Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `DecodeSyntaxError` with code `CHARSET_DATA`                                                                                            |
 | Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                         | Throws on the offending word                                                                                                                   |
 
-Both header modes reject unsafe controls and Unicode bidi controls in the final result by default. Strict mode also rejects unsupported transfer encoding labels; permissive mode preserves them unless `rejectUnknownTransferEncoding` is set.
+Both header modes reject unsafe controls and Unicode bidi controls in the final result by default. Both body modes reject unsupported transfer encoding labels by default; in permissive mode, set `rejectUnknownTransferEncoding: false` to pass them through.
 
 ```ts
 import {
@@ -68,13 +70,15 @@ decodeQuotedPrintable('price=3D5', 'utf-8', { mode: 'strict' }); // price=5
 decodeTransferEncoding('YQ', 'base64', { mode: 'permissive' }); // Uint8Array [97]
 ```
 
-For byte output, pass options as the second argument to the format-specific decoders. You can also pass a missing charset as `null` or `undefined` and supply options as the third argument. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. With a charset, you can also pass `fallbackEncoding` or set `fatal: true` to validate text while keeping permissive transfer decoding. The streaming factories take options when you create the decoder.
+For byte output, pass options as the second argument to the format-specific decoders. You can also pass a missing charset as `null` or `undefined` and supply options as the third argument. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. With a charset, you can also pass `fallbackEncoding`, restrict charsets with `allowedCharsets`, or set `fatal: true` to validate text while keeping permissive transfer decoding. An empty charset (`''`) is treated like a missing one. The streaming factories take options when you create the decoder.
 
 ### Error locations
 
 Parser syntax failures throw `DecodeSyntaxError`, a subclass of `SyntaxError`. Its `code` identifies the reason, such as `BASE64_PADDING`, `QP_LINE_LENGTH`, or `MIME_WORD`. The zero-based `offset` counts bytes for byte views and UTF-16 code units for strings. Streams count from the first write, and an incomplete sequence detected at the end points to the input length.
 
-When `source` is `'input'`, the offset refers to the encoded input. A failure within a MIME word points to the start of that word. When `source` is `'output'`, the offset identifies a control character in the decoded header. Size limits, invalid argument types, unsupported charsets and charset conversion errors retain their own error types.
+When `source` is `'input'`, the offset refers to the encoded input. A failure within a MIME word points to the start of that word. When `source` is `'output'`, the offset identifies a control, bidi or invisible character in the decoded header.
+
+Invalid byte sequences found during fatal charset conversion throw `DecodeSyntaxError` with code `CHARSET_DATA`. The platform decoder does not report a position, so the offset points to the start of the MIME word, or is `0` for body text. The platform's error is available as `cause`. Size limits, invalid argument types and unsupported or disallowed charsets retain their own error types.
 
 ### String with mixed MIME words and regular words (RFC 2047)
 
@@ -98,25 +102,27 @@ decodeMimeWord('=?ISO-8859-1?Q?a?='); // a
 
 `decodeMimeWord` and `decodeMimeWords` preserve words with unknown charsets or invalid byte sequences by default. Set `fallbackEncoding` to try another charset for unsupported labels. Set `allowOverlongWords` to accept otherwise valid words longer than 75 characters.
 
+Set `allowedCharsets` to decode only the charsets you expect, for example `['utf-8', 'us-ascii', 'iso-8859-1']`. Labels resolve to their WHATWG encoding, so `'iso-8859-1'` also allows `latin1` and `windows-1252`. Any other declared charset is treated as unsupported: the word stays encoded, `fallbackEncoding` is tried if set, and strict mode throws `RangeError`. The same option applies to body text, where a missing charset counts as UTF-8. An unknown label in the list throws `RangeError`. The allowlist narrows the decoding surface, for example by excluding stateful encodings such as ISO-2022-JP.
+
 ```ts
 import { decodeMimeWords } from 'lettercoder';
 
 decodeMimeWords('=?x-unknown?Q?caf=C3=A9?=', { fallbackEncoding: 'utf-8' }); // café
 ```
 
-A word declared as US-ASCII must contain only bytes from 0 to 127. MIME decoding preserves the original word on a violation. For body text, `decodeText` replaces each invalid ASCII byte with `�` by default and throws a `TypeError` with `{ mode: 'strict' }` or `{ fatal: true }`. Either setting enables fatal charset validation.
+A word declared as US-ASCII must contain only bytes from 0 to 127. MIME decoding preserves the original word on a violation. For body text, `decodeText` replaces each invalid ASCII byte with `�` by default and throws a `DecodeSyntaxError` with `{ mode: 'strict' }` or `{ fatal: true }`. Either setting enables fatal charset validation.
 
 For generic `UTF-16`, the decoder checks each payload for a byte order mark and assumes big-endian order when it is absent, following [RFC 2781 §4.3](https://www.rfc-editor.org/rfc/rfc2781.html#section-4.3). Use `UTF-16LE` for little-endian data without a byte order mark. Other than generic UTF-16 and the ASCII checks above, charset support follows the platform's WHATWG `TextDecoder`. For example, `ISO-8859-1` uses the Windows-1252 mapping.
 
 ### Header limits
 
-Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are optional nonnegative safe integers and default to unlimited. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. With a candidate limit, `decodeMimeWord` counts candidates throughout its argument but still decodes only a single complete word. Use both limits when processing untrusted headers to bound scanning and charset lookup work. `UNTRUSTED_HEADER_OPTIONS` provides strict validation with limits of 8192 code units and 128 candidate words.
+Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are nonnegative safe integers, default to 8192 and 128, and accept `Infinity` to remove the limit. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. With a candidate limit, `decodeMimeWord` counts candidates throughout its argument but still decodes only a single complete word. The limits bound scanning and charset lookup work. `UNTRUSTED_HEADER_OPTIONS` adds strict validation to the same limits. Raise them for long address lists.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
 
-const subject = '=?utf-8?Q?hello?=';
-decodeMimeWords(subject, { maxHeaderLength: 8192, maxMimeWords: 128 });
+const to = '=?utf-8?Q?hello?= <a@example.com>';
+decodeMimeWords(to, { maxHeaderLength: 65536, maxMimeWords: 1024 });
 ```
 
 Exceeding either limit throws `DecodeLimitError` in both modes. Its `limit` property names the option and `maximum` gives the configured value. Body byte limits apply separately.
@@ -150,6 +156,8 @@ Strict mode requires MIME whitespace around encoded words and CRLF for folds bet
 
 Unicode bidirectional controls in either plain or decoded text throw by default, including in strict mode. To inspect them in permissive mode, set `rejectBidiControls: false`. Pass `onBidiControl(codePoint, index)` to observe the first such control; the callback runs before rejection, and an error thrown by it propagates. The index counts UTF-16 code units.
 
+Invisible characters, such as zero-width spaces, soft hyphens, Hangul fillers and tag characters, can hide text in a display name or subject (`pay\u200Bpal`). Set `rejectInvisibleCharacters: true` to reject them with code `HEADER_INVISIBLE`, or pass `onInvisibleCharacter(codePoint, index)` to observe the first one. This covers Unicode default-ignorable code points other than bidi controls. Joiners and variation selectors are allowed after emoji and after letters of non-Latin scripts, so emoji sequences, Persian and Indic text still decode. Tag characters are allowed only inside subdivision flags. The check is off by default and is not part of `UNTRUSTED_HEADER_OPTIONS`, because it rejects whole headers; enable it where headers are displayed to people.
+
 ### Transfer encoding
 
 `decodeBase64`, `decodeQuotedPrintable`, and `decodeTransferEncoding` accept a string or a `Uint8Array`, including Node.js buffers and subarray views. Use `new Uint8Array(buffer)` to pass an `ArrayBuffer`. Unsupported input types and detached views throw `TypeError`. Keep the bytes and view length stable until each call returns. Decoding can read the same input more than once, so synchronize writers to shared memory or pass a private copy. Identity transfers retain the original view.
@@ -165,13 +173,13 @@ const bytes = decodeTransferEncoding(input, 'base64');
 new TextDecoder().decode(bytes); // Hello
 ```
 
-`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Under [RFC 2045 §§2.7–2.8](https://www.rfc-editor.org/rfc/rfc2045.html#section-2.7), strict 7bit and 8bit input must use CRLF line endings, contain no NULs and have at most 998 octets per line. A final unterminated line is allowed. String code units are limited to 127 for 7bit and 255 for 8bit. Missing and blank labels default to 7bit. Binary input has no line or character restrictions. Unknown labels pass through in permissive mode and throw in strict mode or with `rejectUnknownTransferEncoding: true`. Charset conversion is a separate step.
+`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Under [RFC 2045 §§2.7–2.8](https://www.rfc-editor.org/rfc/rfc2045.html#section-2.7), strict 7bit and 8bit input must use CRLF line endings, contain no NULs and have at most 998 octets per line. A final unterminated line is allowed. String code units are limited to 127 for 7bit and 255 for 8bit. Missing and blank labels default to 7bit. Binary input has no line or character restrictions. Unknown labels throw `RangeError` by default. In permissive mode, set `rejectUnknownTransferEncoding: false` to return them unchanged; strict mode always rejects them. Charset conversion is a separate step.
 
 `base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
 
 ### Limiting decoded attachments
 
-Pass `maxDecodedBytes` and `maxEncodedLength` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use nonnegative safe integers. Both default to unlimited. `UNTRUSTED_BODY_OPTIONS` provides strict decoding with 16 MiB decoded and 24 MiB encoded limits and rejects unknown transfer labels. Adjust these limits to your application. `maxDecodedBytes` limits transfer-decoded output. `maxEncodedLength` limits the raw input length in UTF-16 code units for strings or bytes for byte arrays. It is cumulative across streaming writes. Exceeding either limit throws `DecodeLimitError` (a `RangeError`) with the configured `maximum` and a `limit` identifying which budget was exceeded. Set both limits when processing untrusted bodies. Quoted-printable decoding may temporarily buffer undecided whitespace, so the raw input limit also bounds that working memory.
+Pass `maxDecodedBytes` and `maxEncodedLength` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use nonnegative safe integers, or `Infinity` to remove a limit. They default to 16 MiB decoded and 24 MiB encoded. `UNTRUSTED_BODY_OPTIONS` adds strict validation to the same limits. Adjust these limits to your application. `maxDecodedBytes` limits transfer-decoded output. `maxEncodedLength` limits the raw input length in UTF-16 code units for strings or bytes for byte arrays. It is cumulative across streaming writes. Exceeding either limit throws `DecodeLimitError` (a `RangeError`) with the configured `maximum` and a `limit` identifying which budget was exceeded. Quoted-printable decoding may temporarily buffer undecided whitespace, so the raw input limit also bounds that working memory.
 
 ```ts
 import { decodeTransferEncoding, DecodeLimitError } from 'lettercoder';
@@ -194,7 +202,7 @@ for (const part of ['YQ==', 'YmM=']) {
 
 The limit counts bytes after transfer decoding and before charset conversion, including when you request text. For example, `=FC` is one transfer-decoded byte in ISO-8859-1, and its text representation `ü` takes two bytes in UTF-8. Apply any final text-size policy separately. Identity transfers count the input length in bytes for byte arrays or UTF-16 code units for strings.
 
-Each streaming decoder shares both limits across `write()` and `end()`. Soft line breaks and discarded transport padding consume no decoded-byte budget. A limit error closes the stream. If input is both malformed and over budget, the first reported error may depend on chunk boundaries because a stream cannot inspect future chunks.
+Each streaming decoder shares both limits across `write()` and `end()`, including the defaults, so pass a larger limit or `Infinity` to stream attachments over 16 MiB. Soft line breaks and discarded transport padding consume no decoded-byte budget. A limit error closes the stream. If input is both malformed and over budget, the first reported error may depend on chunk boundaries because a stream cannot inspect future chunks.
 
 ### Streaming bodies
 

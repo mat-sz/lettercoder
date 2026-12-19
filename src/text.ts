@@ -4,6 +4,8 @@ import {
   stringOption,
   displayLabel,
   decodeMode,
+  DecodeSyntaxError,
+  own,
   type DecodeOptions,
   type DecodeMode,
 } from './policy.js';
@@ -13,7 +15,8 @@ const MAX_UNSUPPORTED_LABELS = 256;
 const MAX_CACHED_LABEL_LENGTH = 64;
 
 interface Decoder {
-  readonly encoding?: string;
+  /** WHATWG name, or us-ascii and utf-16 for the two local decoders. */
+  readonly encoding: string;
   decode(bytes: Uint8Array): string;
 }
 
@@ -21,6 +24,7 @@ interface Decoder {
 function asciiDecoder(fatal: boolean): Decoder {
   const decoder = new TextDecoder('utf-8');
   return {
+    encoding: 'us-ascii',
     decode(bytes) {
       let input = bytes;
       for (let i = 0; i < bytes.length; i++) {
@@ -41,6 +45,7 @@ function utf16Decoder(fatal: boolean): Decoder {
   const be = new TextDecoder('utf-16be', { fatal });
   const le = new TextDecoder('utf-16le', { fatal });
   return {
+    encoding: 'utf-16',
     decode(bytes) {
       const decoder = bytes[0] === 0xff && bytes[1] === 0xfe ? le : be;
       return decoder.decode(bytes);
@@ -133,20 +138,69 @@ function cachedDecoder(label: string, fatal: boolean): Decoder | null {
 }
 
 export interface TextDecodeOptions extends DecodeOptions {
-  /** Use this charset when the declared charset is unsupported. */
+  /** Use this charset when the declared charset is unsupported or not allowed. */
   fallbackEncoding?: string;
   /** Throw on invalid byte sequences instead of inserting replacement characters. */
   fatal?: boolean;
+  /**
+   * Only decode these charsets. Labels are resolved to their encoding, so
+   * 'latin1' also allows 'iso-8859-1' and 'windows-1252'. Other declared
+   * charsets are treated as unsupported. The fallback encoding is not checked.
+   */
+  allowedCharsets?: readonly string[];
+}
+
+/** Resolve an allowlist of charset labels to their encoding names. */
+export function charsetAllowlist(
+  labels: readonly string[] | undefined
+): ReadonlySet<string> | undefined {
+  if (labels === undefined) return;
+  if (!Array.isArray(labels))
+    throw new TypeError('Expected allowedCharsets to be an array of strings');
+  const allowed = new Set<string>();
+  for (const label of labels) {
+    if (typeof label !== 'string')
+      throw new TypeError('Expected allowedCharsets to be an array of strings');
+    const decoder = cachedDecoder(label, false);
+    if (!decoder)
+      throw new RangeError(
+        `Unsupported encoding in allowedCharsets: ${displayLabel(label)}`
+      );
+    allowed.add(decoder.encoding);
+  }
+  return allowed;
 }
 
 export function getTextDecoder(
   encoding: string | undefined,
   fallback: string | undefined,
-  fatal = false
+  fatal = false,
+  allowed?: ReadonlySet<string>
 ): Decoder | null {
   if (!encoding && fallback) return cachedDecoder(fallback, fatal);
-  const decoder = cachedDecoder(encoding ?? 'utf-8', fatal);
+  let decoder = cachedDecoder(encoding || 'utf-8', fatal);
+  if (decoder && allowed && !allowed.has(decoder.encoding)) decoder = null;
   return !decoder && fallback ? cachedDecoder(fallback, fatal) : decoder;
+}
+
+/**
+ * Run a decoder and report invalid byte sequences as DecodeSyntaxError.
+ * The platform decoder does not report a position, so the offset is the
+ * start of the failing body or MIME word.
+ */
+export function runDecoder(
+  decoder: Decoder,
+  bytes: Uint8Array,
+  fatal: boolean,
+  offset = 0
+): string {
+  try {
+    return decoder.decode(bytes);
+  } catch (error) {
+    if (fatal && error instanceof TypeError)
+      throw new DecodeSyntaxError('CHARSET_DATA', offset, 'input', error);
+    throw error;
+  }
 }
 
 export function decodeText(
@@ -163,23 +217,28 @@ export function decodeText(
 }
 
 export function textPolicy(mode: DecodeMode, options?: TextDecodeOptions) {
-  const fatal = booleanOption('fatal', options?.fatal);
+  const fatal = booleanOption('fatal', own(options, 'fatal'));
   return {
-    fallback: stringOption('fallbackEncoding', options?.fallbackEncoding),
+    fallback: stringOption(
+      'fallbackEncoding',
+      own(options, 'fallbackEncoding')
+    ),
     fatal: mode === 'strict' || fatal === true,
+    allowed: charsetAllowlist(own(options, 'allowedCharsets')),
   };
 }
 
 export function decodeCharset(
   bytes: Uint8Array,
   encoding: string | undefined,
-  { fallback, fatal }: ReturnType<typeof textPolicy>
+  { fallback, fatal, allowed }: ReturnType<typeof textPolicy>
 ): string {
-  const decoder = getTextDecoder(encoding, fallback, fatal);
+  const decoder = getTextDecoder(encoding, fallback, fatal, allowed);
   if (!decoder) {
-    throw new RangeError(
-      `Unsupported encoding: ${displayLabel(fallback || encoding || '')}`
-    );
+    const label = displayLabel(fallback || encoding || '');
+    if (!fallback && allowed && getTextDecoder(encoding, undefined))
+      throw new RangeError(`Disallowed encoding: ${label}`);
+    throw new RangeError(`Unsupported encoding: ${label}`);
   }
-  return decoder.decode(bytes);
+  return runDecoder(decoder, bytes, fatal);
 }
