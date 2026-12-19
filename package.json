@@ -2,6 +2,11 @@
   "name": "lettercoder",
   "version": "0.2.0",
   "description": "Quoted-printable (RFC 2045) and mime word (RFC 2047) decoding",
+  "files": [
+    "lib/{cjs,esm}/*.js",
+    "lib/{cjs,esm}/*.d.ts",
+    "lib/{cjs,esm}/package.json"
+  ],
   "main": "./lib/cjs/index.js",
   "module": "./lib/esm/index.js",
   "types": "./lib/esm/index.d.ts",
@@ -30,6 +35,8 @@
     "build:esm": "tsc --module esnext --moduleResolution bundler --outDir lib/esm && echo '{\"type\": \"module\"}' > lib/esm/package.json",
     "build:cjs": "tsc --module commonjs --moduleResolution bundler --outDir lib/cjs && echo '{\"type\": \"commonjs\"}' > lib/cjs/package.json",
     "test": "vitest",
+    "test:package": "node --test integration/package.mjs",
+    "test:browser": "node --test integration/browser.mjs",
     "coverage": "vitest --coverage --run",
     "lint": "oxlint",
     "format": "oxfmt",
@@ -52,6 +59,7 @@
     "lefthook": "^2.3.3",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",
+    "playwright": "^1.66.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

@@ -156,3 +156,16 @@ import { decodeQuotedPrintable } from 'lettercoder';
 
 decodeQuotedPrintable('=DE=AD=BE=EF'); // Uint8Array(4) [ 222, 173, 190, 239 ]
 ```
+
+## Integration tests
+
+After `yarn install --frozen-lockfile`, run `yarn test:package` to check the npm tarball contents and compile and run TypeScript consumers in both ESM and CommonJS.
+
+To test a Vite bundle in Chromium, Firefox, and WebKit, install the Playwright browsers once and run the browser suite.
+
+```sh
+yarn playwright install --only-shell chromium firefox webkit
+yarn test:browser
+```
+
+Each suite packs the library and installs the tarball into a temporary project outside the repository. The unit suite (`yarn test --run`) does not require browsers.

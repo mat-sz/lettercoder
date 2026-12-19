@@ -28,3 +28,10 @@ jobs:
       - run: yarn format:check
       - run: yarn typecheck
       - run: yarn test --run
+      - run: yarn test:package
+      - name: Install Playwright browsers
+        if: matrix.node-version == '24.x'
+        run: yarn playwright install --with-deps --only-shell chromium firefox webkit
+      - name: Test the installed package in browsers
+        if: matrix.node-version == '24.x'
+        run: yarn test:browser
