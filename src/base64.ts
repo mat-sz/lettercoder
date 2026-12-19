@@ -1,5 +1,6 @@
 import {
   decodedLimit,
+  encodedLimit,
   DecodeLimitError,
   decodeMode,
   type DecodeMode,
@@ -154,7 +155,8 @@ class Base64State {
 
 export function createBase64Decoder(options?: BodyDecodeOptions): BodyDecoder {
   return bodyDecoder(
-    new Base64State(decodeMode(options), decodedLimit(options))
+    new Base64State(decodeMode(options), decodedLimit(options)),
+    encodedLimit(options)
   );
 }
 

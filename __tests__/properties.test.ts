@@ -98,6 +98,15 @@ it.each([
       };
       const expected = outcome(() => decode(input, options));
       const actual = outcome(() => incremental(create(options), input, random));
+      // A stream may hit its byte budget before a later malformed character
+      // arrives. Both errors reject the input, but their precedence can differ.
+      if (
+        options.maxDecodedBytes !== undefined &&
+        [expected, actual].every(
+          result => result === 'SyntaxError' || result === 'DecodeLimitError'
+        )
+      )
+        continue;
       expect({ input, options, result: actual }).toEqual({
         input,
         options,

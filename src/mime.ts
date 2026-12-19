@@ -11,6 +11,8 @@ import { getTextDecoder } from './text.js';
 export interface MimeWordOptions extends DecodeOptions {
   /** Lossless decoding for inspection only. Never insert this output into a header. */
   allowUnsafeControls?: boolean;
+  /** Reject unsafe controls in the complete result, including plain text. */
+  rejectUnsafeControls?: boolean;
   /** Try this charset for unsupported labels. By default the word is preserved. */
   fallbackEncoding?: string;
   /** Accept encoded words beyond the RFC 2047 limit of 75 characters. */
@@ -150,7 +152,7 @@ function finishHeader(
   strict: boolean,
   options?: MimeWordOptions
 ) {
-  if (strict) checkHeaderText(text);
+  if (strict || options?.rejectUnsafeControls) checkHeaderText(text);
   if (options?.onBidiControl) {
     const index = text.search(/\p{Bidi_Control}/u);
     if (index >= 0) options.onBidiControl(text.charCodeAt(index), index);

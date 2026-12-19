@@ -128,6 +128,29 @@ describe('quoted-printable policy', () => {
     );
   });
 
+  it('enforces quoted-printable physical line syntax in strict mode', () => {
+    for (const input of ['=ff', 'a\nb', 'a\rb', '=\n', 'A'.repeat(77)]) {
+      expect(() => decodeQuotedPrintable(input, strict)).toThrow(SyntaxError);
+      for (let split = 0; split <= input.length; split++)
+        expect(() =>
+          stream(createQuotedPrintableDecoder(strict), input, split)
+        ).toThrow(SyntaxError);
+    }
+    expect(decodeQuotedPrintable('A'.repeat(76) + '\r\n', strict)).toHaveLength(
+      78
+    );
+  });
+
+  it('reports the byte limit before an incomplete final escape', () => {
+    const options = { mode: 'strict', maxDecodedBytes: 1 } as const;
+    expect(() => decodeQuotedPrintable('4 =', options)).toThrow(
+      expect.objectContaining({ name: 'DecodeLimitError' })
+    );
+    expect(() => createQuotedPrintableDecoder(options).write('4 =')).toThrow(
+      expect.objectContaining({ name: 'DecodeLimitError' })
+    );
+  });
+
   it('never folds Unicode into the low byte', () => {
     for (const options of [undefined, permissive, strict]) {
       expect(() => decodeQuotedPrintable('čĊ', options)).toThrow(RangeError);
@@ -187,6 +210,19 @@ describe('charset and header policy', () => {
     expect(
       decodeMimeWords('=?utf-16le?Q?A=00?=\r\n =?ascii?Q?B?=', strict)
     ).toBe('AB');
+  });
+
+  it('can reject unsafe plain header text while recovering malformed words', () => {
+    const options = { rejectUnsafeControls: true };
+    expect(decodeMimeWords('=?unknown?Q?bad?= okay', options)).toBe(
+      '=?unknown?Q?bad?= okay'
+    );
+    expect(() => decodeMimeWords('subject\r\nBcc: other', options)).toThrow(
+      SyntaxError
+    );
+    expect(() => decodeMimeWord('subject\u2028next', options)).toThrow(
+      SyntaxError
+    );
   });
 
   it.each([

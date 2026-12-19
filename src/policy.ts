@@ -15,9 +15,17 @@ export function decodeMode(options?: DecodeOptions): DecodeMode {
 export interface BodyDecodeOptions extends DecodeOptions {
   /** Maximum transfer-decoded bytes, cumulative across streaming writes. */
   maxDecodedBytes?: number;
+  /** Maximum encoded input length, cumulative across streaming writes. */
+  maxEncodedLength?: number;
 }
 
-type LimitName = 'maxDecodedBytes' | 'maxHeaderLength' | 'maxMimeWords';
+type LimitName =
+  | 'maxDecodedBytes'
+  | 'maxEncodedLength'
+  | 'maxHeaderLength'
+  | 'maxMimeWords';
+
+const limitErrorBrand = Symbol.for('lettercoder.DecodeLimitError');
 
 export class DecodeLimitError extends RangeError {
   constructor(
@@ -26,11 +34,27 @@ export class DecodeLimitError extends RangeError {
   ) {
     super(`${limit} limit of ${maximum} exceeded`);
     this.name = 'DecodeLimitError';
+    Object.defineProperty(this, limitErrorBrand, { value: true });
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return (
+      value instanceof RangeError &&
+      Reflect.get(value, limitErrorBrand) === true
+    );
   }
 }
 
 export function decodedLimit(options?: BodyDecodeOptions): number {
   return readLimit('maxDecodedBytes', options?.maxDecodedBytes);
+}
+
+export function encodedLimit(options?: BodyDecodeOptions): number {
+  return readLimit('maxEncodedLength', options?.maxEncodedLength);
+}
+
+export function checkEncodedLength(length: number, maximum: number): void {
+  if (length > maximum) throw new DecodeLimitError(maximum, 'maxEncodedLength');
 }
 
 export function readLimit(name: LimitName, max?: number): number {

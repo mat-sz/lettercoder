@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { installPackage } from './install.mjs';
@@ -40,4 +40,19 @@ test('installed npm package', async t => {
       execFileSync(process.execPath, [`consumer.${extension}js`], options);
     });
   }
+
+  await t.test('limit errors match across ESM and CommonJS imports', () => {
+    writeFileSync(
+      join(root, 'cross.mjs'),
+      `import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { DecodeLimitError } from 'lettercoder';
+const require = createRequire(import.meta.url);
+const cjs = require('lettercoder');
+assert.throws(() => cjs.decodeBase64('YQ==', { maxDecodedBytes: 0 }),
+  error => error instanceof DecodeLimitError && error.limit === 'maxDecodedBytes');
+`
+    );
+    execFileSync(process.execPath, ['cross.mjs'], { cwd: root });
+  });
 });

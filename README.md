@@ -24,12 +24,12 @@ The following RFCs are supported by lettercoder:
 
 **Permissive mode is the default.** Pass `{ mode: 'strict' }` to reject malformed input, or `{ mode: 'permissive' }` to request recovery explicitly.
 
-| Input                                      | Permissive (default)                                            | Strict                                                                                |
-| ------------------------------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Base64 body                                | Skips stray non-alphabet characters and accepts omitted padding | Rejects stray characters and missing padding                                          |
-| Quoted-printable body                      | Preserves malformed escapes and literal bytes                   | Rejects malformed escapes and unescaped bytes outside printable ASCII, tab, CR and LF |
-| Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `TypeError`                                                                    |
-| Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                         | Throws on the offending word                                                          |
+| Input                                      | Permissive (default)                                            | Strict                                                                                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base64 body                                | Skips stray non-alphabet characters and accepts omitted padding | Rejects stray characters and missing padding                                                                                                   |
+| Quoted-printable body                      | Preserves malformed escapes and literal bytes                   | Rejects malformed escapes, lowercase hex escapes, lines over 76 characters, bare CR or LF, and unescaped bytes outside printable ASCII and tab |
+| Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `TypeError`                                                                                                                             |
+| Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                         | Throws on the offending word                                                                                                                   |
 
 ```ts
 import {
@@ -95,15 +95,18 @@ Exceeding either limit throws `DecodeLimitError` in both modes. Its `limit` prop
 
 Decode MIME words **after** parsing the header structure. By default, words that would introduce CR, LF, NUL, other C0 controls except tab, DEL, C1 controls or Unicode line and paragraph separators stay encoded. The check runs after charset conversion. Strict mode throws on those characters, including any that remain in plain text in the final result.
 
+For untrusted text that may contain malformed words, use `{ rejectUnsafeControls: true }` to keep permissive word recovery while rejecting unsafe controls anywhere in the final result, including plain text. Always serialize outgoing headers with a header serializer.
+
 ```ts
 import { decodeMimeWords } from 'lettercoder';
 
 const word = '=?utf-8?Q?hello=0D=0ABcc=3A_other?=';
 decodeMimeWords(word); // returns the original encoded word
 decodeMimeWords(word, { mode: 'strict' }); // throws SyntaxError
+decodeMimeWords('plain\r\nBcc: other', { rejectUnsafeControls: true }); // throws SyntaxError
 ```
 
-Permissive decoding preserves existing plain text, including line endings. Treat the result as untrusted display text and use a mail header serializer for outgoing messages. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode always rejects them. `isMimeWord` checks syntax alone.
+Permissive decoding preserves existing plain text, including line endings, unless `rejectUnsafeControls` is enabled. Treat the result as untrusted display text. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode and `rejectUnsafeControls` reject them. `isMimeWord` checks syntax alone.
 
 Strict mode requires MIME whitespace around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace as word boundaries and LF-only folds.
 
@@ -128,7 +131,7 @@ new TextDecoder().decode(bytes); // Hello
 
 ### Limiting decoded attachments
 
-Pass `maxDecodedBytes` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use a nonnegative safe integer. The default is unlimited. An oversized body throws `DecodeLimitError` (a `RangeError`) with the configured `maximum`. The decoders check the size before allocating an oversized output buffer.
+Pass `maxDecodedBytes` and `maxEncodedLength` to `decodeBase64`, `decodeQuotedPrintable`, `decodeTransferEncoding` or either streaming factory. Use nonnegative safe integers. Both default to unlimited. `maxDecodedBytes` limits transfer-decoded output. `maxEncodedLength` limits the raw input length in UTF-16 code units for strings or bytes for byte arrays. It is cumulative across streaming writes. Exceeding either limit throws `DecodeLimitError` (a `RangeError`) with the configured `maximum` and a `limit` identifying which budget was exceeded. Set both limits when processing untrusted bodies. Quoted-printable decoding may temporarily buffer undecided whitespace, so the raw input limit also bounds that working memory.
 
 ```ts
 import { decodeTransferEncoding, DecodeLimitError } from 'lettercoder';
@@ -138,6 +141,7 @@ for (const part of ['YQ==', 'YmM=']) {
   try {
     const bytes = decodeTransferEncoding(part, 'base64', {
       maxDecodedBytes: remaining,
+      maxEncodedLength: 4096,
     });
     remaining -= bytes.byteLength;
   } catch (error) {
@@ -150,7 +154,7 @@ for (const part of ['YQ==', 'YmM=']) {
 
 The limit counts bytes after transfer decoding and before charset conversion, including when you request text. For example, `=FC` is one transfer-decoded byte in ISO-8859-1, and its text representation `ü` takes two bytes in UTF-8. Apply any final text-size policy separately. Identity transfers count the input length in bytes for byte arrays or UTF-16 code units for strings.
 
-Each streaming decoder shares one limit across `write()` and `end()`. Soft line breaks and discarded transport padding consume no budget. A limit error closes the stream. Bound the raw input size separately to limit the cost of scanning encoded data.
+Each streaming decoder shares both limits across `write()` and `end()`. Soft line breaks and discarded transport padding consume no decoded-byte budget. A limit error closes the stream. If input is both malformed and over budget, the first reported error may depend on chunk boundaries because a stream cannot inspect future chunks.
 
 ### Streaming bodies
 
@@ -186,7 +190,7 @@ decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
 
 String input represents raw bytes. Code units above 255 throw `RangeError`. Pass a `Uint8Array` when you already have the original message bytes. The charset argument controls how the decoded bytes are read as text.
 
-Both text and byte output preserve hard line endings and standalone carriage returns. A final literal `=` is preserved in permissive mode and throws `SyntaxError` in strict mode. The decoder removes soft line breaks (`=\r\n` or `=\n`) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
+Permissive text and byte output preserve hard line endings and standalone carriage returns. Strict mode requires CRLF line endings, uppercase hex escapes, and encoded lines of at most 76 characters. A final literal `=` is preserved in permissive mode and throws `SyntaxError` in strict mode. The decoder removes soft line breaks (`=\r\n`, or `=\n` in permissive mode) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
 
 ```ts
 import { decodeQuotedPrintable } from 'lettercoder';

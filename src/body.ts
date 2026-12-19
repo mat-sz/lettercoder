@@ -1,5 +1,7 @@
 import {
   decodedLimit,
+  encodedLimit,
+  checkEncodedLength,
   DecodeLimitError,
   decodeMode,
   type BodyDecodeOptions,
@@ -46,6 +48,7 @@ export function decodeBase64(
   options?: BodyDecodeOptions
 ) {
   const policy = bodyOptions(encoding, options);
+  checkEncodedLength(input.length, encodedLimit(policy));
   const bytes = decodeBase64Bytes(
     input,
     decodeMode(policy),
@@ -85,6 +88,7 @@ export function decodeQuotedPrintable(
   options?: BodyDecodeOptions
 ) {
   const policy = bodyOptions(encoding, options);
+  checkEncodedLength(input.length, encodedLimit(policy));
   const bytes = decodeQuotedPrintableBytes(
     input,
     decodeMode(policy),
@@ -142,6 +146,7 @@ export function decodeTransferEncoding(
     default: {
       decodeMode(options);
       const maximum = decodedLimit(options);
+      checkEncodedLength(input.length, encodedLimit(options));
       if (input.length > maximum) throw new DecodeLimitError(maximum);
       return input;
     }

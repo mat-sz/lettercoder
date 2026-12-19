@@ -108,6 +108,28 @@ describe('transfer-decoded byte limits', () => {
     }
   });
 
+  it('caps raw input before decoding, including cumulative streaming writes', () => {
+    const options = { maxEncodedLength: 3 };
+    expect(() => decodeBase64('YQ==', options)).toThrow(
+      expect.objectContaining({ limit: 'maxEncodedLength', maximum: 3 })
+    );
+    expect(() => decodeQuotedPrintable('=\r\n=\r\n', options)).toThrow(
+      DecodeLimitError
+    );
+    expect(() => decodeTransferEncoding('abcd', 'binary', options)).toThrow(
+      DecodeLimitError
+    );
+    const stream = createQuotedPrintableDecoder(options);
+    expect(stream.write('=\r\n')).toHaveLength(0);
+    expect(() => stream.write('=')).toThrow(DecodeLimitError);
+    expect(() => stream.end()).toThrow(/closed/);
+    for (const invalid of [-1, 0.5, Infinity]) {
+      expect(() => createBase64Decoder({ maxEncodedLength: invalid })).toThrow(
+        RangeError
+      );
+    }
+  });
+
   it('avoids large allocations even for a single large write and deferred padding', () => {
     const huge = 'AAAA'.repeat(250_000);
     const padding = ' '.repeat(huge.length);

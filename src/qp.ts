@@ -1,5 +1,6 @@
 import {
   decodedLimit,
+  encodedLimit,
   DecodeLimitError,
   decodeMode,
   type DecodeMode,
@@ -78,6 +79,52 @@ class QuotedPrintableState {
   private equals = false;
   private firstHex = -1;
   private cr = false;
+  private encodedLineLength = 0;
+  private encodedCR = false;
+  private encodedEscape = 0;
+
+  private validateStrict(input: LettercoderInput, final: boolean): void {
+    if (!this.strict) return;
+    let length = this.encodedLineLength;
+    let cr = this.encodedCR;
+    let escape = this.encodedEscape;
+    for (let i = 0; i < input.length; i++) {
+      const code = codeAt(input, i);
+      if (code > 255)
+        throw new RangeError(
+          'Quoted-printable input must contain only byte values'
+        );
+      if (cr) {
+        if (code !== CHAR_LF)
+          throw new SyntaxError('Invalid quoted-printable line ending');
+        length = 0;
+        cr = false;
+        escape = 0;
+        continue;
+      }
+      if (code === CHAR_LF)
+        throw new SyntaxError('Invalid quoted-printable line ending');
+      if (code === CHAR_CR) {
+        cr = true;
+        continue;
+      }
+      if (++length > 76)
+        throw new SyntaxError('Quoted-printable line exceeds 76 characters');
+      if (escape && code >= 0x61 && code <= 0x66)
+        throw new SyntaxError('Lowercase quoted-printable escape');
+      escape =
+        escape === 1 && HEX_DIGITS[code] >= 0
+          ? 2
+          : code === CHAR_EQUALS
+            ? 1
+            : 0;
+    }
+    if (final && cr)
+      throw new SyntaxError('Invalid quoted-printable line ending');
+    this.encodedLineLength = length;
+    this.encodedCR = cr;
+    this.encodedEscape = escape;
+  }
 
   private bufferFor(
     input: LettercoderInput,
@@ -95,7 +142,13 @@ class QuotedPrintableState {
     if (!bytes || capacity > bytes.length) {
       // Grow geometrically for long runs of spaces split across many chunks.
       bytes = new Uint8Array(
-        Math.min(remaining, Math.max(capacity, this.length * 2))
+        Math.min(
+          remaining,
+          Math.max(
+            capacity,
+            this.length + Math.max(64, Math.floor(this.length / 4))
+          )
+        )
       );
       if (this.tail) bytes.set(this.tail.subarray(0, this.length));
     }
@@ -104,6 +157,7 @@ class QuotedPrintableState {
   }
 
   decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
+    this.validateStrict(input, final);
     const remaining = this.maximum - this.emitted;
     const bytes = this.bufferFor(input, final, remaining);
     const { ready, written, cr, equals, firstHex } = this.scan(
@@ -235,14 +289,14 @@ class QuotedPrintableState {
       contentEnd = written;
     }
 
-    if (final && this.strict && (equals || firstHex >= 0))
-      throw new SyntaxError('Incomplete quoted-printable escape');
     const ready = final
       ? cr
         ? written
         : contentEnd
       : contentEnd - pendingLength(equals, firstHex);
     if (ready > remaining) throw new DecodeLimitError(this.maximum);
+    if (final && this.strict && (equals || firstHex >= 0))
+      throw new SyntaxError('Incomplete quoted-printable escape');
     return { ready, written, cr, equals, firstHex };
   }
 }
@@ -259,6 +313,7 @@ export function createQuotedPrintableDecoder(
   options?: BodyDecodeOptions
 ): BodyDecoder {
   return bodyDecoder(
-    new QuotedPrintableState(decodeMode(options), decodedLimit(options))
+    new QuotedPrintableState(decodeMode(options), decodedLimit(options)),
+    encodedLimit(options)
   );
 }
