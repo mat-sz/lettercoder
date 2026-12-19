@@ -1,3 +1,5 @@
+import { decodeMode, type DecodeOptions } from './policy.js';
+
 const MAX_CACHED_ENCODINGS = 128;
 const MAX_CACHED_LABEL_LENGTH = 64;
 
@@ -82,7 +84,7 @@ function cachedDecoder(label: string, fatal: boolean): Decoder | null {
   return decoder;
 }
 
-export interface TextDecodeOptions {
+export interface TextDecodeOptions extends DecodeOptions {
   /** Use this charset when the declared charset is unsupported. */
   fallbackEncoding?: string;
   /** Throw on invalid byte sequences instead of inserting replacement characters. */
@@ -107,7 +109,7 @@ export function decodeText(
   const decoder = getTextDecoder(
     encoding,
     options?.fallbackEncoding,
-    options?.fatal
+    decodeMode(options) === 'strict' || options?.fatal === true
   );
   if (!decoder) {
     throw new RangeError(

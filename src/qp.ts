@@ -1,3 +1,4 @@
+import { decodeMode, type DecodeMode, type DecodeOptions } from './policy.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
 import { codeAt, type LettercoderInput } from './input.js';
 
@@ -34,6 +35,12 @@ export function decodeQBytes(input: string): Uint8Array<ArrayBuffer> {
 }
 
 class QuotedPrintableState {
+  private readonly strict: boolean;
+
+  constructor(mode: DecodeMode) {
+    this.strict = mode === 'strict';
+  }
+
   // Retain only undecided input between chunks: a literal '=' or '=H',
   // trailing transport whitespace and a possible CR before LF.
   private tail?: Uint8Array<ArrayBuffer>;
@@ -61,6 +68,9 @@ class QuotedPrintableState {
           'Quoted-printable input must contain only byte values'
         );
 
+      if (this.strict && firstHex >= 0 && !(HEX_DIGITS[code] >= 0))
+        throw new SyntaxError('Incomplete quoted-printable escape');
+
       if (code === CHAR_LF) {
         written = contentEnd;
         if (equals) {
@@ -76,6 +86,7 @@ class QuotedPrintableState {
       }
 
       if (cr) {
+        if (this.strict && equals) throw new SyntaxError('Invalid soft break');
         // A standalone CR is literal content, including preceding whitespace.
         contentEnd = written;
         equals = cr = false;
@@ -101,8 +112,13 @@ class QuotedPrintableState {
         bytes[written++] = code;
         continue;
       }
-      if (equals && written === contentEnd && HEX_DIGITS[code] >= 0) {
-        firstHex = HEX_DIGITS[code];
+      if (this.strict && (code < 32 || code > 126))
+        throw new SyntaxError('Invalid quoted-printable literal');
+      if (equals) {
+        if (written === contentEnd && HEX_DIGITS[code] >= 0)
+          firstHex = HEX_DIGITS[code];
+        else if (this.strict)
+          throw new SyntaxError('Invalid quoted-printable escape');
       }
       equals = code === CHAR_EQUALS;
       bytes[written++] = code;
@@ -110,6 +126,8 @@ class QuotedPrintableState {
     }
 
     if (final) {
+      if (this.strict && (equals || firstHex >= 0))
+        throw new SyntaxError('Incomplete quoted-printable escape');
       return bytes.subarray(0, cr ? written : contentEnd);
     }
 
@@ -128,11 +146,14 @@ class QuotedPrintableState {
 }
 
 export function decodeQuotedPrintableBytes(
-  input: LettercoderInput
+  input: LettercoderInput,
+  mode: DecodeMode
 ): Uint8Array<ArrayBuffer> {
-  return new QuotedPrintableState().decode(input, true);
+  return new QuotedPrintableState(mode).decode(input, true);
 }
 
-export function createQuotedPrintableDecoder(): BodyDecoder {
-  return bodyDecoder(new QuotedPrintableState());
+export function createQuotedPrintableDecoder(
+  options?: DecodeOptions
+): BodyDecoder {
+  return bodyDecoder(new QuotedPrintableState(decodeMode(options)));
 }

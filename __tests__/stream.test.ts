@@ -109,9 +109,9 @@ describe('streaming bodies', () => {
   });
 
   it.each(['A', 'AA', 'AAA', 'YQ='])(
-    'rejects unfinished Base64 %j on end',
+    'strict mode rejects unfinished Base64 %j on end',
     input => {
-      const decoder = createBase64Decoder();
+      const decoder = createBase64Decoder({ mode: 'strict' });
       decoder.write(input);
       expect(() => decoder.end()).toThrow(SyntaxError);
       expect(() => decoder.write('A')).toThrow(/closed/);
@@ -124,12 +124,15 @@ describe('streaming bodies', () => {
     ['YR', '=='],
     ['YWJ', '='],
     ['YW', '!j'],
-  ])('rejects malformed Base64 split at %j + %j', (prefix, rest) => {
-    const decoder = createBase64Decoder();
-    decoder.write(prefix);
-    expect(() => decoder.write(encode(rest))).toThrow(SyntaxError);
-    expect(() => decoder.end()).toThrow(/closed/);
-  });
+  ])(
+    'strict mode rejects malformed Base64 split at %j + %j',
+    (prefix, rest) => {
+      const decoder = createBase64Decoder({ mode: 'strict' });
+      decoder.write(prefix);
+      expect(() => decoder.write(encode(rest))).toThrow(SyntaxError);
+      expect(() => decoder.end()).toThrow(/closed/);
+    }
+  );
 
   it('rejects non-byte input even after a partial escape', () => {
     const decoder = createQuotedPrintableDecoder();

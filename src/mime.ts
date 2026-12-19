@@ -1,8 +1,11 @@
+import { decodeMode, type DecodeOptions } from './policy.js';
 import { decodeBase64Bytes, isBase64Word } from './base64.js';
 import { decodeQBytes } from './qp.js';
 import { getTextDecoder } from './text.js';
 
-export interface MimeWordOptions {
+export interface MimeWordOptions extends DecodeOptions {
+  /** Lossless decoding for inspection only. Never insert this output into a header. */
+  allowUnsafeControls?: boolean;
   /** Try this charset for unsupported labels. By default the word is preserved. */
   fallbackEncoding?: string;
   /** Accept encoded words beyond the RFC 2047 limit of 75 characters. */
@@ -62,12 +65,37 @@ export function isMimeWord(input: string): boolean {
   return parseMimeWord(input) !== undefined;
 }
 
+// Check decoded characters, not transfer bytes. A charset may encode a
+// newline with several bytes, or use zero bytes for ordinary characters.
+function hasUnsafeControls(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code < 32 && code !== 9) ||
+      (code >= 127 && code <= 159) ||
+      code === 0x2028 ||
+      code === 0x2029
+    )
+      return true;
+  }
+  return false;
+}
+
+function checkHeaderText(text: string): string {
+  if (hasUnsafeControls(text))
+    throw new SyntaxError('Unsafe control character in header');
+  return text;
+}
+
 function tryDecodeMimeWord(
   input: string,
+  strict: boolean,
   options?: MimeWordOptions
 ): string | undefined {
   const word = parseMimeWord(input, options);
   if (!word) {
+    if (strict && input.startsWith('=?'))
+      throw new SyntaxError('Invalid MIME word');
     return;
   }
 
@@ -77,10 +105,17 @@ function tryDecodeMimeWord(
       options?.fallbackEncoding,
       true
     );
-    if (!decoder) return;
-
-    return decoder.decode(word.decodeBytes(word.value));
-  } catch {
+    if (!decoder) {
+      if (strict) throw new RangeError('Unsupported MIME charset');
+      return;
+    }
+    const text = decoder.decode(word.decodeBytes(word.value));
+    if (strict) return checkHeaderText(text);
+    if (options?.allowUnsafeControls !== true && hasUnsafeControls(text))
+      return;
+    return text;
+  } catch (error) {
+    if (strict) throw error;
     return undefined;
   }
 }
@@ -89,7 +124,11 @@ export function decodeMimeWord(
   input: string,
   options?: MimeWordOptions
 ): string {
-  return tryDecodeMimeWord(input, options) ?? input;
+  const strict = decodeMode(options) === 'strict';
+  return (
+    tryDecodeMimeWord(input, strict, options) ??
+    (strict ? checkHeaderText(input) : input)
+  );
 }
 
 // Accept folded whitespace with either CRLF or LF, followed by space or tab.
@@ -107,8 +146,9 @@ export function decodeMimeWords(
   input: string,
   options?: MimeWordOptions
 ): string {
+  const strict = decodeMode(options) === 'strict';
   if (!input.includes('=?')) {
-    return input;
+    return strict ? checkHeaderText(input) : input;
   }
 
   const atoms = /\S+/g;
@@ -118,7 +158,7 @@ export function decodeMimeWords(
   while ((match = atoms.exec(input))) {
     const atom = match[0];
     if (!atom.startsWith('=?')) continue;
-    const decoded = tryDecodeMimeWord(atom, options);
+    const decoded = tryDecodeMimeWord(atom, strict, options);
     if (decoded === undefined) continue;
 
     // Omit only the separator between two successfully decoded words.
@@ -132,5 +172,6 @@ export function decodeMimeWords(
     lastDecodedEnd = atoms.lastIndex;
   }
 
-  return output + input.slice(lastDecodedEnd);
+  output += input.slice(lastDecodedEnd);
+  return strict ? checkHeaderText(output) : output;
 }

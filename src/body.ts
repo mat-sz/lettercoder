@@ -1,52 +1,75 @@
+import { decodeMode, type DecodeOptions } from './policy.js';
 import type { LettercoderInput } from './input.js';
 import { decodeBase64Bytes } from './base64.js';
 import { decodeQuotedPrintableBytes } from './qp.js';
 import { decodeText } from './text.js';
 
 /**
- * Decode standard or URL-safe Base64 bodies with optional ASCII whitespace.
- * @throws SyntaxError for invalid digits, padding or nonzero padding bits.
+ * Decode standard or URL-safe Base64. Strict mode requires the complete
+ * padding suffix and rejects characters outside the alphabet and whitespace.
  */
 export function decodeBase64(
   input: LettercoderInput,
-  encoding?: undefined
+  options?: DecodeOptions
 ): Uint8Array<ArrayBuffer>;
-export function decodeBase64(input: LettercoderInput, encoding: string): string;
 export function decodeBase64(
   input: LettercoderInput,
-  encoding?: string
+  encoding: undefined,
+  options?: DecodeOptions
+): Uint8Array<ArrayBuffer>;
+export function decodeBase64(
+  input: LettercoderInput,
+  encoding: string,
+  options?: DecodeOptions
+): string;
+export function decodeBase64(
+  input: LettercoderInput,
+  encoding?: string,
+  options?: DecodeOptions
 ): Uint8Array<ArrayBuffer> | string;
-export function decodeBase64(input: LettercoderInput, encoding?: string) {
-  const bytes = decodeBase64Bytes(input);
-  return encoding === undefined ? bytes : decodeText(bytes, encoding);
+export function decodeBase64(
+  input: LettercoderInput,
+  encoding?: string | DecodeOptions,
+  options?: DecodeOptions
+) {
+  const policy = typeof encoding === 'object' ? encoding : options;
+  const bytes = decodeBase64Bytes(input, decodeMode(policy));
+  return typeof encoding === 'string'
+    ? decodeText(bytes, encoding, policy)
+    : bytes;
 }
 
 /**
- * Decodes Quoted-Printable (RFC 2045) bodies.
- * @param input Raw bytes or a string of code units in the range 0–255.
- * @param encoding Omit or pass undefined to return a Uint8Array.
- * @throws RangeError for non-byte input or an empty or unsupported encoding label.
+ * Decode raw bytes or a string of code units in the range 0–255.
+ * Strict mode rejects malformed escapes and unencoded non-ASCII bytes.
  */
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding?: undefined
+  options?: DecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding: string
+  encoding: undefined,
+  options?: DecodeOptions
+): Uint8Array<ArrayBuffer>;
+export function decodeQuotedPrintable(
+  input: LettercoderInput,
+  encoding: string,
+  options?: DecodeOptions
 ): string;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding?: string | undefined
+  encoding?: string,
+  options?: DecodeOptions
 ): string | Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding?: string
+  encoding?: string | DecodeOptions,
+  options?: DecodeOptions
 ) {
-  const bytes = decodeQuotedPrintableBytes(input);
-  if (encoding !== undefined) {
-    return decodeText(bytes, encoding);
-  }
+  const policy = typeof encoding === 'object' ? encoding : options;
+  const bytes = decodeQuotedPrintableBytes(input, decodeMode(policy));
+  if (typeof encoding === 'string') return decodeText(bytes, encoding, policy);
   // A small byte result should not retain the entire input-sized buffer.
   return bytes.length === bytes.buffer.byteLength ? bytes : bytes.slice();
 }
@@ -69,25 +92,32 @@ type TransferResult<Input, Label> = Label extends 'base64' | 'quoted-printable'
 /** Decode MIME transfer encoding only. Identity and unknown encodings pass through. */
 export function decodeTransferEncoding<T extends LettercoderInput>(
   input: T,
-  transferEncoding?: undefined
+  transferEncoding?: undefined,
+  options?: DecodeOptions
 ): T;
 export function decodeTransferEncoding<
   T extends LettercoderInput,
   E extends string,
->(input: T, transferEncoding: E): TransferResult<T, NormalizeLabel<E>>;
+>(
+  input: T,
+  transferEncoding: E,
+  options?: DecodeOptions
+): TransferResult<T, NormalizeLabel<E>>;
 export function decodeTransferEncoding<T extends LettercoderInput>(
   input: T,
-  transferEncoding?: string
+  transferEncoding?: string,
+  options?: DecodeOptions
 ): T | Uint8Array<ArrayBuffer>;
 export function decodeTransferEncoding(
   input: LettercoderInput,
-  transferEncoding?: string
+  transferEncoding?: string,
+  options?: DecodeOptions
 ): LettercoderInput {
   switch (transferEncoding?.trim().toLowerCase()) {
     case 'base64':
-      return decodeBase64(input);
+      return decodeBase64(input, options);
     case 'quoted-printable':
-      return decodeQuotedPrintable(input);
+      return decodeQuotedPrintable(input, options);
     default:
       return input;
   }

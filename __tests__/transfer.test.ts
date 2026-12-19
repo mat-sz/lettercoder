@@ -65,9 +65,11 @@ describe('transfer encoding', () => {
   );
 
   it.each(['AA', 'A===', 'AA=A', 'ab!d'])(
-    'rejects malformed Base64 bytes %j',
+    'strict mode rejects malformed Base64 bytes %j',
     raw => {
-      expect(() => decodeBase64(encode(raw))).toThrow(SyntaxError);
+      expect(() => decodeBase64(encode(raw), { mode: 'strict' })).toThrow(
+        SyntaxError
+      );
     }
   );
 });

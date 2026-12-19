@@ -20,6 +20,32 @@ The following RFCs are supported by lettercoder:
 
 ## Usage
 
+### Decoding policies
+
+**Permissive mode is the default.** Pass `{ mode: 'strict' }` to reject malformed input, or `{ mode: 'permissive' }` to request recovery explicitly.
+
+| Input                                      | Permissive (default)                                            | Strict                                                                                |
+| ------------------------------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Base64 body                                | Skips stray non-alphabet characters and accepts omitted padding | Rejects stray characters and missing padding                                          |
+| Quoted-printable body                      | Preserves malformed escapes and literal bytes                   | Rejects malformed escapes and unescaped bytes outside printable ASCII, tab, CR and LF |
+| Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `TypeError`                                                                    |
+| Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                         | Throws on the offending word                                                          |
+
+```ts
+import {
+  decodeBase64,
+  decodeQuotedPrintable,
+  decodeTransferEncoding,
+} from 'lettercoder';
+
+decodeBase64('SGVs!!!!bG8=', 'utf-8'); // Hello
+decodeBase64('YQ==', { mode: 'strict' }); // Uint8Array [97]
+decodeQuotedPrintable('price=3D5', 'utf-8', { mode: 'strict' }); // price=5
+decodeTransferEncoding('YQ', 'base64', { mode: 'permissive' }); // Uint8Array [97]
+```
+
+For byte output, pass options as the second argument to the format-specific decoders. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. The streaming factories take options when you create the decoder.
+
 ### String with mixed MIME words and regular words (RFC 2047)
 
 `decodeMimeWords` preserves whitespace in plain text and inside decoded words. It removes spaces, tabs, and folded whitespace only between adjacent words that both decode successfully.
@@ -48,7 +74,21 @@ import { decodeMimeWords } from 'lettercoder';
 decodeMimeWords('=?x-unknown?Q?caf=C3=A9?=', { fallbackEncoding: 'utf-8' }); // café
 ```
 
-A word declared as US-ASCII must contain only bytes from 0 to 127. MIME decoding preserves the original word on a violation. For body text, `decodeText` replaces each invalid ASCII byte with `�` by default and throws a `TypeError` with `{ fatal: true }`.
+A word declared as US-ASCII must contain only bytes from 0 to 127. MIME decoding preserves the original word on a violation. For body text, `decodeText` replaces each invalid ASCII byte with `�` by default and throws a `TypeError` with `{ mode: 'strict' }` or `{ fatal: true }`. Either setting enables fatal charset validation.
+
+### Header safety
+
+Decode MIME words **after** parsing the header structure. By default, words that would introduce CR, LF, NUL, other C0 controls except tab, DEL, C1 controls or Unicode line and paragraph separators stay encoded. The check runs after charset conversion. Strict mode throws on those characters, including any that remain in plain text in the final result.
+
+```ts
+import { decodeMimeWords } from 'lettercoder';
+
+const word = '=?utf-8?Q?hello=0D=0ABcc=3A_other?=';
+decodeMimeWords(word); // returns the original encoded word
+decodeMimeWords(word, { mode: 'strict' }); // throws SyntaxError
+```
+
+Permissive decoding preserves existing plain text, including line endings. Treat the result as untrusted display text and use a mail header serializer for outgoing messages. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode always rejects them. `isMimeWord` checks syntax alone.
 
 ### Transfer encoding
 
@@ -65,7 +105,7 @@ new TextDecoder().decode(bytes); // Hello
 
 `decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit, binary and unknown encodings return the original input unchanged, including the same byte view. Charset conversion is a separate step.
 
-`base64DecodedLength` estimates output size without allocating the decoded body. It ignores ASCII whitespace and stops at padding. Use it only to size valid data.
+`base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
 
 ### Streaming bodies
 
@@ -85,7 +125,9 @@ Base64 keeps only partial bits and padding state between writes. Quoted-printabl
 
 ### Base64 bodies (RFC 2045)
 
-Both strings and byte views accept standard and URL-safe Base64 digits and ignore ASCII whitespace. Invalid characters, missing or extra padding, data after padding, and nonzero unused bits throw `SyntaxError`. For example, `YQ==` decodes to `a` and `YR==` is rejected. MIME words accept only the standard alphabet and preserve invalid words verbatim.
+Both modes accept standard and URL-safe Base64 digits and ignore ASCII whitespace. Permissive decoding skips stray characters before assembling bytes. It accepts a missing padding suffix only when the unused bits are zero.
+
+Both modes throw `SyntaxError` for nonzero unused bits, a single leftover digit, partial or excess padding, digits after padding, or non-whitespace input with no digits. For example, `YQ==` decodes to `a` and `YR==` is rejected. Base64 MIME words always require the standard alphabet and canonical padding.
 
 ```ts
 import { decodeBase64, decodeText } from 'lettercoder';
@@ -99,7 +141,7 @@ decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
 
 String input represents raw bytes. Code units above 255 throw `RangeError`. Pass a `Uint8Array` when you already have the original message bytes. The charset argument controls how the decoded bytes are read as text.
 
-Both text and byte output preserve hard line endings, standalone carriage returns, and a final literal `=`. The decoder removes soft line breaks (`=\r\n` or `=\n`) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
+Both text and byte output preserve hard line endings and standalone carriage returns. A final literal `=` is preserved in permissive mode and throws `SyntaxError` in strict mode. The decoder removes soft line breaks (`=\r\n` or `=\n`) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
 
 ```ts
 import { decodeQuotedPrintable } from 'lettercoder';

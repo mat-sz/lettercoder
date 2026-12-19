@@ -93,7 +93,9 @@ describe('MIME word recovery', () => {
   it('distinguishes literal underscores from escaped bytes in Q words', () => {
     const word = '=?utf-8?Q?_=5F=3D=0D=0A_?=';
     expect(isMimeWord(word)).toBe(true);
-    expect(decodeMimeWord(word)).toBe(' _=\r\n ');
+    expect(decodeMimeWord(word, { allowUnsafeControls: true })).toBe(
+      ' _=\r\n '
+    );
   });
 
   it('only joins adjacent decoded words at whitespace boundaries', () => {
@@ -124,9 +126,11 @@ describe('MIME word recovery', () => {
 
   it('keeps each encoded word independent across a long folded header', () => {
     const pair = '=?utf-8?Q?A=00?=\r\n =?utf-8?B?Qg==?=';
-    expect(decodeMimeWords(Array(2048).fill(pair).join('\r\n '))).toBe(
-      'A\0B'.repeat(2048)
-    );
+    expect(
+      decodeMimeWords(Array(2048).fill(pair).join('\r\n '), {
+        allowUnsafeControls: true,
+      })
+    ).toBe('A\0B'.repeat(2048));
   });
 });
 

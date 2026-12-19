@@ -1,0 +1,207 @@
+import {
+  base64DecodedLength,
+  createBase64Decoder,
+  createQuotedPrintableDecoder,
+  decodeBase64,
+  decodeMimeWord,
+  decodeMimeWords,
+  decodeQuotedPrintable,
+  decodeText,
+  decodeTransferEncoding,
+  type DecodeOptions,
+  type BodyDecoder,
+} from '../src/index.js';
+
+const strict = { mode: 'strict' } as const;
+const permissive = { mode: 'permissive' } as const;
+const encode = (s: string) => new TextEncoder().encode(s);
+
+function stream(decoder: BodyDecoder, input: string, split: number) {
+  return Uint8Array.from([
+    ...decoder.write(input.slice(0, split)),
+    ...decoder.write(encode(input.slice(split))),
+    ...decoder.end(),
+  ]);
+}
+
+describe('Base64 recovery', () => {
+  it.each([
+    ['SGVs!!!!bG8=', 'Hello'],
+    ['S#G V!s bG8', 'Hello'],
+    ['YQ', 'a'],
+    ['YWI', 'ab'],
+    ['Y Q =! =', 'a'],
+  ])(
+    'skips stray characters and accepts omitted padding in %j',
+    (input, plain) => {
+      const expected = encode(plain);
+      for (const raw of [input, encode(input)]) {
+        expect(base64DecodedLength(raw)).toBe(expected.length);
+        expect(decodeBase64(raw)).toEqual(expected);
+        expect(decodeBase64(raw, permissive)).toEqual(expected);
+        expect(decodeBase64(raw, 'utf-8', permissive)).toBe(plain);
+        expect(decodeTransferEncoding(raw, ' BASE64 ')).toEqual(expected);
+        expect(() => decodeTransferEncoding(raw, 'base64', strict)).toThrow(
+          SyntaxError
+        );
+      }
+      for (let i = 0; i <= input.length; i++) {
+        expect(stream(createBase64Decoder(), input, i)).toEqual(expected);
+        expect(() => stream(createBase64Decoder(strict), input, i)).toThrow(
+          SyntaxError
+        );
+      }
+    }
+  );
+
+  it.each([
+    '!!!!',
+    'YR==',
+    'YWJ=',
+    'YR',
+    'YWJ',
+    'YQ=',
+    'Y===',
+    'A',
+    'YQ==Yg==',
+    'AA=A',
+    'YWJj====',
+  ])('rejects unrecoverable input %j in either mode', input => {
+    for (const options of [undefined, permissive, strict]) {
+      expect(() => decodeBase64(input, options)).toThrow(SyntaxError);
+      expect(() => decodeBase64(encode(input), undefined, options)).toThrow(
+        SyntaxError
+      );
+      for (let i = 0; i <= input.length; i++)
+        expect(() => stream(createBase64Decoder(options), input, i)).toThrow(
+          SyntaxError
+        );
+    }
+  });
+
+  it('uses the same validation without the native decoder', () => {
+    class LegacyBytes extends Uint8Array {}
+    Object.defineProperty(LegacyBytes, 'fromBase64', { value: undefined });
+    vi.stubGlobal('Uint8Array', LegacyBytes);
+    try {
+      expect(decodeBase64('SGVs!!!!bG8=', 'utf-8')).toBe('Hello');
+      expect(() => decodeBase64('YR==')).toThrow(SyntaxError);
+      expect(() => decodeBase64('SGVs!!!!bG8=', strict)).toThrow(SyntaxError);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('quoted-printable policy', () => {
+  it.each(['=GG', '=4Z', '=Z0', '=', '=4', '=4\r\n', '= 41', '= \rX', '=\t'])(
+    'keeps malformed escapes by default and rejects them in strict mode for %j',
+    input => {
+      const expected = decodeQuotedPrintable(input);
+      expect(decodeQuotedPrintable(input, permissive)).toEqual(expected);
+      expect(() => decodeQuotedPrintable(input, strict)).toThrow(SyntaxError);
+      expect(() =>
+        decodeTransferEncoding(encode(input), 'quoted-printable', strict)
+      ).toThrow(SyntaxError);
+      for (let i = 0; i <= input.length; i++) {
+        expect(stream(createQuotedPrintableDecoder(), input, i)).toEqual(
+          expected
+        );
+        expect(() =>
+          stream(createQuotedPrintableDecoder(strict), input, i)
+        ).toThrow(SyntaxError);
+      }
+    }
+  );
+
+  it('accepts split valid escapes and soft breaks in strict mode', () => {
+    const input = 'caf=C3= \t\r\n=A9=00';
+    for (let i = 0; i <= input.length; i++)
+      expect(stream(createQuotedPrintableDecoder(strict), input, i)).toEqual(
+        encode('café\0')
+      );
+    expect(() => decodeQuotedPrintable(new Uint8Array([255]), strict)).toThrow(
+      SyntaxError
+    );
+  });
+
+  it('never folds Unicode into the low byte', () => {
+    for (const options of [undefined, permissive, strict]) {
+      expect(() => decodeQuotedPrintable('čĊ', options)).toThrow(RangeError);
+      expect(() => createQuotedPrintableDecoder(options).write('😀')).toThrow(
+        RangeError
+      );
+    }
+  });
+});
+
+describe('charset and header policy', () => {
+  it('propagates fatal charset validation through both body decoders', () => {
+    const bytes = new Uint8Array([128, 255]);
+    expect(decodeText(bytes, 'ascii')).toBe('��');
+    expect(() => decodeText(bytes, 'US-ASCII', strict)).toThrow(TypeError);
+    expect(() =>
+      decodeText(bytes, 'ascii', { ...permissive, fatal: true })
+    ).toThrow(TypeError);
+    expect(() =>
+      decodeText(bytes, 'x-unknown', { ...strict, fallbackEncoding: 'ascii' })
+    ).toThrow(TypeError);
+    expect(() => decodeBase64('gP8=', 'us-ascii', strict)).toThrow(TypeError);
+    expect(() => decodeQuotedPrintable('=FF', 'ASCII', strict)).toThrow(
+      TypeError
+    );
+    expect(decodeBase64('gP8=', 'us-ascii')).toBe('��');
+  });
+
+  it.each([
+    '=?utf-8?Q?=0D=0ABcc=3A_a?=',
+    '=?utf-8?B?DQo=?=',
+    '=?utf-16le?Q?=0A=00?=',
+    '=?utf-8?Q?=00?=',
+    '=?utf-8?Q?=C2=85?=',
+    '=?utf-8?Q?=E2=80=A8?=',
+  ])('preserves unsafe words and rejects them in strict mode for %j', word => {
+    expect(decodeMimeWord(word)).toBe(word);
+    expect(
+      decodeMimeWords('=?ascii?Q?ok?= ' + word + ' =?ascii?Q?end?=', permissive)
+    ).toBe('ok ' + word + ' end');
+    expect(() => decodeMimeWord(word, strict)).toThrow(SyntaxError);
+    expect(() =>
+      decodeMimeWords(word, { ...strict, allowUnsafeControls: true })
+    ).toThrow(SyntaxError);
+  });
+
+  it('blocks line breaks split across words and checks raw text in strict mode', () => {
+    const input = '=?ascii?Q?=0D?= =?utf-8?B?Cg==?=';
+    expect(decodeMimeWords(input)).toBe(input);
+    expect(decodeMimeWords(input, { allowUnsafeControls: true })).toBe('\r\n');
+    expect(() => decodeMimeWords('plain\r\nBcc: other', strict)).toThrow(
+      SyntaxError
+    );
+    expect(() => decodeMimeWords('=?ascii?Q?ok?=\nBcc: other', strict)).toThrow(
+      SyntaxError
+    );
+    expect(
+      decodeMimeWords('=?utf-16le?Q?A=00?=\r\n =?ascii?Q?B?=', strict)
+    ).toBe('AB');
+  });
+
+  it.each([
+    ['=?ascii?Q?=FF?=', TypeError],
+    ['=?utf-8?B?YR==?=', SyntaxError],
+    ['=?utf-8?Q?=ZZ?=', SyntaxError],
+    ['=?unknown?Q?hello?=', RangeError],
+  ] as const)(
+    'preserves undecodable words by default and reports them in strict mode for %j',
+    (input, error) => {
+      expect(decodeMimeWords(input)).toBe(input);
+      expect(() => decodeMimeWords(input, strict)).toThrow(error);
+    }
+  );
+
+  it('rejects an unknown policy', () => {
+    const options = { mode: 'typo' } as unknown as DecodeOptions;
+    expect(() => decodeBase64('YQ==', options)).toThrow(TypeError);
+    expect(() => decodeMimeWords('plain', options)).toThrow(TypeError);
+  });
+});

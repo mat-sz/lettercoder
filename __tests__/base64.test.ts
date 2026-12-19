@@ -64,15 +64,15 @@ describe('Base64 validation', () => {
     'Y R = =',
     '___=',
     'A\x80AA',
-  ])('rejects invalid data in both input forms %j', value => {
-    expect(() => decodeBase64(value)).toThrow(SyntaxError);
-    expect(() => decodeBase64(new TextEncoder().encode(value))).toThrow(
-      SyntaxError
-    );
+  ])('strict mode rejects invalid data in both input forms %j', value => {
+    expect(() => decodeBase64(value, { mode: 'strict' })).toThrow(SyntaxError);
+    expect(() =>
+      decodeBase64(new TextEncoder().encode(value), { mode: 'strict' })
+    ).toThrow(SyntaxError);
   });
 
   it('rejects non-ASCII code units without truncating them to a digit', () => {
-    expect(() => decodeBase64('AAAŁ')).toThrow(SyntaxError);
+    expect(() => decodeBase64('AAAŁ', { mode: 'strict' })).toThrow(SyntaxError);
   });
 
   it('decodes whitespace-heavy URL-safe input into an exact-sized buffer', () => {

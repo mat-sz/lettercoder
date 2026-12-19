@@ -1,3 +1,4 @@
+import { decodeMode, type DecodeMode, type DecodeOptions } from './policy.js';
 import { codeAt, type LettercoderInput } from './input.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
 
@@ -12,19 +13,23 @@ function isWhitespace(code: number) {
   return code === 32 || (code >= 9 && code <= 13);
 }
 
-function countDigits(input: LettercoderInput) {
+function countDigits(input: LettercoderInput, permissive: boolean) {
   let count = 0;
   for (let i = 0; i < input.length; i++) {
     const code = codeAt(input, i);
     if (code === 61) break;
-    if (!isWhitespace(code)) count++;
+    if (permissive ? digits[code] >= 0 : !isWhitespace(code)) count++;
   }
   return count;
 }
 
 /** Size estimate for a valid Base64 body. Does not validate the input. */
-export function base64DecodedLength(input: LettercoderInput): number {
-  return Math.floor((countDigits(input) * 3) / 4);
+export function base64DecodedLength(
+  input: LettercoderInput,
+  options?: DecodeOptions
+): number {
+  const count = countDigits(input, decodeMode(options) === 'permissive');
+  return Math.floor((count * 3) / 4);
 }
 
 function hasZeroPadBits(value: number, bits: number) {
@@ -43,14 +48,22 @@ export function isBase64Word(value: string): boolean {
 }
 
 class Base64State {
+  private readonly permissive: boolean;
+
+  constructor(mode: DecodeMode) {
+    this.permissive = mode === 'permissive';
+  }
+
   private pending = 0;
   private bits = 0;
   private padding = 0;
+  private sawNoise = false;
+  private sawDigit = false;
 
   decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
     let { pending, bits, padding } = this;
     const output = new Uint8Array(
-      Math.floor((countDigits(input) * 6 + bits) / 8)
+      Math.floor((countDigits(input, this.permissive) * 6 + bits) / 8)
     );
     let written = 0;
     for (let i = 0; i < input.length; i++) {
@@ -68,8 +81,14 @@ class Base64State {
         continue;
       }
       const digit = digits[code];
-      if (padding || code > 127 || digit < 0)
+      if (code > 127 || digit < 0) {
+        if (this.permissive) {
+          this.sawNoise = true;
+          continue;
+        }
         throw new SyntaxError('Invalid Base64 body');
+      }
+      if (padding) throw new SyntaxError('Base64 data after padding');
       pending = (pending << 6) | digit;
       bits += 6;
       if (bits >= 8) {
@@ -77,8 +96,20 @@ class Base64State {
         output[written++] = pending >> bits;
       }
     }
-    if (final && bits !== padding * 2)
-      throw new SyntaxError('Invalid Base64 padding');
+    if (written || bits) this.sawDigit = true;
+    if (final && this.sawNoise && !this.sawDigit)
+      throw new SyntaxError('Base64 body contains no digits');
+    if (final && bits !== padding * 2) {
+      // Only a completely omitted suffix can be recovered. A single
+      // leftover digit has no byte representation in either mode.
+      if (
+        !this.permissive ||
+        padding ||
+        bits === 6 ||
+        !hasZeroPadBits(pending, bits)
+      )
+        throw new SyntaxError('Invalid Base64 padding');
+    }
     this.pending = pending;
     this.bits = bits;
     this.padding = padding;
@@ -86,12 +117,13 @@ class Base64State {
   }
 }
 
-export function createBase64Decoder(): BodyDecoder {
-  return bodyDecoder(new Base64State());
+export function createBase64Decoder(options?: DecodeOptions): BodyDecoder {
+  return bodyDecoder(new Base64State(decodeMode(options)));
 }
 
 export function decodeBase64Bytes(
-  raw: LettercoderInput
+  raw: LettercoderInput,
+  mode: DecodeMode = 'permissive'
 ): Uint8Array<ArrayBuffer> {
   if (
     typeof raw === 'string' &&
@@ -105,5 +137,5 @@ export function decodeBase64Bytes(
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return new Base64State().decode(raw, true);
+  return new Base64State(mode).decode(raw, true);
 }
