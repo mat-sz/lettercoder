@@ -76,7 +76,7 @@ export function decodeQAndQP(
     contentEnd = written;
   }
 
-  if (encoding) {
+  if (encoding !== undefined) {
     return decodeText(bytes.subarray(0, contentEnd), encoding);
   }
   return contentEnd === bytes.length ? bytes : bytes.slice(0, contentEnd);
@@ -85,9 +85,13 @@ export function decodeQAndQP(
 /**
  * Decodes Quoted-Printable (RFC 2045) strings.
  * @param input
- * @param encoding Encoding of the input, omit the argument for the function to return an UInt8Array.
+ * @param encoding Omit or pass undefined to return a Uint8Array.
+ * @throws RangeError for an empty or unsupported encoding label.
  */
-export function decodeQuotedPrintable(input: string): Uint8Array;
+export function decodeQuotedPrintable(
+  input: string,
+  encoding?: undefined
+): Uint8Array;
 export function decodeQuotedPrintable(input: string, encoding: string): string;
 export function decodeQuotedPrintable(
   input: string,

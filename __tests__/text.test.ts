@@ -1,5 +1,28 @@
-import { decodeMimeWord, decodeMimeWords, decodeText } from '../src/index.js';
+import {
+  decodeBase64,
+  decodeMimeWord,
+  decodeMimeWords,
+  decodeQuotedPrintable,
+  decodeText,
+} from '../src/index.js';
 import { isSupportedEncoding } from '../src/text.js';
+
+describe('body decoder return types', () => {
+  it.each([
+    { decode: decodeQuotedPrintable, input: '=41' },
+    { decode: decodeBase64, input: 'QQ==' },
+  ])(
+    'uses byte mode only for an omitted or undefined encoding ($input)',
+    ({ decode, input }) => {
+      const bytes: Uint8Array = decode(input, undefined);
+      const text: string = decode(input, 'utf-8');
+      expect(bytes).toEqual(new Uint8Array([65]));
+      expect(decode(input)).toEqual(bytes);
+      expect(text).toBe('A');
+      expect(() => decode(input, '')).toThrow(RangeError);
+    }
+  );
+});
 
 describe('charset fallback', () => {
   const options = { fallbackEncoding: 'utf-8' };
