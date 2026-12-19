@@ -83,59 +83,18 @@ class QuotedPrintableState {
   private encodedCR = false;
   private encodedEscape = 0;
 
-  private validateStrict(input: LettercoderInput, final: boolean): void {
-    if (!this.strict) return;
-    let length = this.encodedLineLength;
-    let cr = this.encodedCR;
-    let escape = this.encodedEscape;
-    for (let i = 0; i < input.length; i++) {
-      const code = codeAt(input, i);
-      if (code > 255)
-        throw new RangeError(
-          'Quoted-printable input must contain only byte values'
-        );
-      if (cr) {
-        if (code !== CHAR_LF)
-          throw new SyntaxError('Invalid quoted-printable line ending');
-        length = 0;
-        cr = false;
-        escape = 0;
-        continue;
-      }
-      if (code === CHAR_LF)
-        throw new SyntaxError('Invalid quoted-printable line ending');
-      if (code === CHAR_CR) {
-        cr = true;
-        continue;
-      }
-      if (++length > 76)
-        throw new SyntaxError('Quoted-printable line exceeds 76 characters');
-      if (escape && code >= 0x61 && code <= 0x66)
-        throw new SyntaxError('Lowercase quoted-printable escape');
-      escape =
-        escape === 1 && HEX_DIGITS[code] >= 0
-          ? 2
-          : code === CHAR_EQUALS
-            ? 1
-            : 0;
-    }
-    if (final && cr)
-      throw new SyntaxError('Invalid quoted-printable line ending');
-    this.encodedLineLength = length;
-    this.encodedCR = cr;
-    this.encodedEscape = escape;
-  }
-
   private bufferFor(
     input: LettercoderInput,
     final: boolean,
     remaining: number
   ) {
+    let validated = false;
     let capacity = this.length + input.length;
     if (capacity > remaining || denselyEscaped(input)) {
       // Measure with the same state machine before allocating. A long run
       // of undecided padding needs only a count beyond the remaining budget.
-      const size = this.scan(input, final, remaining, countOnly);
+      const size = this.scan(input, final, remaining, countOnly, true);
+      validated = true;
       capacity = final ? size.ready : Math.min(size.written, remaining);
     }
     let bytes = this.tail;
@@ -153,18 +112,18 @@ class QuotedPrintableState {
       if (this.tail) bytes.set(this.tail.subarray(0, this.length));
     }
 
-    return bytes;
+    return { bytes, validated };
   }
 
   decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
-    this.validateStrict(input, final);
     const remaining = this.maximum - this.emitted;
-    const bytes = this.bufferFor(input, final, remaining);
+    const { bytes, validated } = this.bufferFor(input, final, remaining);
     const { ready, written, cr, equals, firstHex } = this.scan(
       input,
       final,
       remaining,
-      bytes
+      bytes,
+      !validated
     );
     if (final) return bytes.subarray(0, ready);
 
@@ -185,11 +144,15 @@ class QuotedPrintableState {
     input: LettercoderInput,
     final: boolean,
     remaining: number,
-    bytes: Uint8Array
+    bytes: Uint8Array,
+    validate: boolean
   ) {
     let { equals, firstHex, cr } = this;
     let written = this.length;
     let contentEnd = pendingLength(equals, firstHex);
+    let lineLength = this.encodedLineLength;
+    let lineCR = this.encodedCR;
+    let escape = this.encodedEscape;
 
     for (let i = 0; i < input.length; i++) {
       // A pending "=" or "=H" can still collapse into a single byte or
@@ -204,6 +167,32 @@ class QuotedPrintableState {
         throw new RangeError(
           'Quoted-printable input must contain only byte values'
         );
+      if (validate && this.strict) {
+        if (lineCR) {
+          if (code !== CHAR_LF)
+            throw new SyntaxError('Invalid quoted-printable line ending');
+          lineLength = 0;
+          lineCR = false;
+          escape = 0;
+        } else if (code === CHAR_LF) {
+          throw new SyntaxError('Invalid quoted-printable line ending');
+        } else if (code === CHAR_CR) {
+          lineCR = true;
+        } else {
+          if (++lineLength > 76)
+            throw new SyntaxError(
+              'Quoted-printable line exceeds 76 characters'
+            );
+          if (escape && code >= 0x61 && code <= 0x66)
+            throw new SyntaxError('Lowercase quoted-printable escape');
+          escape =
+            escape === 1 && HEX_DIGITS[code] >= 0
+              ? 2
+              : code === CHAR_EQUALS
+                ? 1
+                : 0;
+        }
+      }
 
       if (this.strict && firstHex >= 0 && !(HEX_DIGITS[code] >= 0))
         throw new SyntaxError('Incomplete quoted-printable escape');
@@ -262,6 +251,13 @@ class QuotedPrintableState {
         const a = codeAt(input, i + 1);
         const b = codeAt(input, i + 2);
         if (a === CHAR_LF || (a === CHAR_CR && b === CHAR_LF)) {
+          if (validate && this.strict) {
+            if (a === CHAR_LF)
+              throw new SyntaxError('Invalid quoted-printable line ending');
+            lineLength = 0;
+            lineCR = false;
+            escape = 0;
+          }
           contentEnd = written;
           i += a === CHAR_LF ? 1 : 2;
           continue;
@@ -269,6 +265,16 @@ class QuotedPrintableState {
         const high = HEX_DIGITS[a];
         const low = HEX_DIGITS[b];
         if (high >= 0 && low >= 0) {
+          if (validate && this.strict) {
+            if (lineLength + 2 > 76)
+              throw new SyntaxError(
+                'Quoted-printable line exceeds 76 characters'
+              );
+            if ((a >= 0x61 && a <= 0x66) || (b >= 0x61 && b <= 0x66))
+              throw new SyntaxError('Lowercase quoted-printable escape');
+            lineLength += 2;
+            escape = 0;
+          }
           if (written < bytes.length) bytes[written] = (high << 4) | low;
           contentEnd = ++written;
           i += 2;
@@ -295,6 +301,13 @@ class QuotedPrintableState {
         : contentEnd
       : contentEnd - pendingLength(equals, firstHex);
     if (ready > remaining) throw new DecodeLimitError(this.maximum);
+    if (validate && this.strict) {
+      if (final && lineCR)
+        throw new SyntaxError('Invalid quoted-printable line ending');
+      this.encodedLineLength = lineLength;
+      this.encodedCR = lineCR;
+      this.encodedEscape = escape;
+    }
     if (final && this.strict && (equals || firstHex >= 0))
       throw new SyntaxError('Incomplete quoted-printable escape');
     return { ready, written, cr, equals, firstHex };

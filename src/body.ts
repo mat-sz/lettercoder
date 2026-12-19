@@ -6,7 +6,7 @@ import {
   decodeMode,
   type BodyDecodeOptions,
 } from './policy.js';
-import type { LettercoderInput } from './input.js';
+import { codeAt, type LettercoderInput } from './input.js';
 import { decodeBase64Bytes } from './base64.js';
 import { decodeQuotedPrintableBytes } from './qp.js';
 import { decodeText } from './text.js';
@@ -157,6 +157,11 @@ export function decodeTransferEncoding(
         (strict || options?.rejectUnknownTransferEncoding)
       )
         throw new RangeError(`Unsupported transfer encoding: ${label}`);
+      if (strict && label === '7bit') {
+        for (let i = 0; i < input.length; i++)
+          if (codeAt(input, i) > 127)
+            throw new SyntaxError('Invalid 7bit body');
+      }
       return input;
     }
   }

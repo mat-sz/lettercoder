@@ -64,6 +64,19 @@ describe('transfer encoding', () => {
     }
   );
 
+  it('rejects non-ASCII 7bit input in strict mode', () => {
+    for (const input of ['A\u0080', 'A\ud800', Uint8Array.of(65, 128)]) {
+      expect(() =>
+        decodeTransferEncoding(input, '7bit', { mode: 'strict' })
+      ).toThrow(SyntaxError);
+      expect(decodeTransferEncoding(input, '7bit')).toBe(input);
+    }
+    const ascii = Uint8Array.of(9, 10, 13, 65, 127);
+    expect(decodeTransferEncoding(ascii, '7bit', { mode: 'strict' })).toBe(
+      ascii
+    );
+  });
+
   it.each(['AA', 'A===', 'AA=A', 'ab!d'])(
     'strict mode rejects malformed Base64 bytes %j',
     raw => {

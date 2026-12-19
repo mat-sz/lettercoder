@@ -127,7 +127,7 @@ const bytes = decodeTransferEncoding(input, 'base64');
 new TextDecoder().decode(bytes); // Hello
 ```
 
-`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Unknown labels pass through in permissive mode and throw in strict mode or with `rejectUnknownTransferEncoding: true`. Charset conversion is a separate step.
+`decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Strict mode checks that 7bit input contains only ASCII bytes or code units. Unknown labels pass through in permissive mode and throw in strict mode or with `rejectUnknownTransferEncoding: true`. Charset conversion is a separate step.
 
 `base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
 
