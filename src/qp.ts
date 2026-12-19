@@ -42,9 +42,9 @@ export function decodeQAndQP(
 
     switch (char) {
       case '=':
-        const hex = parseInt(tempStr.charAt(i + 1) + tempStr.charAt(i + 2), 16);
-        if (hex) {
-          bytes.push(hex);
+        const hex = tempStr.slice(i + 1, i + 3);
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          bytes.push(parseInt(hex, 16));
           i += 2;
         } else {
           bytes.push(charCode);

@@ -54,6 +54,27 @@ describe('letterparser', () => {
     expect(decodeQuotedPrintable('____', 'utf-8')).toBe('____');
   });
 
+  it('preserves zero bytes in quoted-printable binary data', () => {
+    expect(decodeQuotedPrintable('=00=41=00=\r\n=ff=00')).toEqual(
+      new Uint8Array([0, 65, 0, 255, 0])
+    );
+  });
+
+  it('decodes zero bytes before converting the character set', () => {
+    expect(decodeQuotedPrintable('=41=00=42=00', 'utf-16le')).toBe('AB');
+  });
+
+  it('distinguishes zero bytes from literal =00 in Q words and text', () => {
+    expect(decodeMimeWords('=?utf-8?Q?A=00B=3D00?= and =00')).toBe(
+      'A\0B=00 and =00'
+    );
+    expect(decodeQuotedPrintable('A=00B=3D00', 'utf-8')).toBe('A\0B=00');
+  });
+
+  it('leaves incomplete and non-hexadecimal escapes intact', () => {
+    expect(decodeQuotedPrintable('=0G=1Z=F', 'utf-8')).toBe('=0G=1Z=F');
+  });
+
   it('handles multiple mime words properly', () => {
     expect(decodeMimeWords('=?ISO-8859-1?Q?a?= b')).toBe('a b');
     expect(decodeMimeWords('a =?ISO-8859-1?Q?a?= b')).toBe('a a b');
