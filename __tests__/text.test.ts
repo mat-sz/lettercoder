@@ -20,12 +20,32 @@ describe('body decoder return types', () => {
       expect(decode(input)).toEqual(bytes);
       expect(text).toBe('A');
       expect(() => decode(input, '')).toThrow(RangeError);
+      expect(() => decode(input, 'x-unknown')).toThrow(RangeError);
     }
   );
 });
 
 describe('charset fallback', () => {
   const options = { fallbackEncoding: 'utf-8' };
+
+  it('uses UTF-8 by default and honors a fallback for missing labels', () => {
+    const bytes = new Uint8Array([0xc3, 0xa9]);
+    const latin1 = { fallbackEncoding: 'iso-8859-1' };
+    expect(decodeText(bytes)).toBe('é');
+    expect(decodeText(bytes, undefined, latin1)).toBe('Ã©');
+    expect(decodeText(bytes, '', latin1)).toBe('Ã©');
+  });
+
+  it('preserves the original word if the fallback is also unsupported', () => {
+    const word = '=?x-unknown?B?YQ==?=';
+    const invalid = { fallbackEncoding: 'x-missing' };
+    expect(decodeMimeWords(`${word} =?utf-8?Q?ok?=`, invalid)).toBe(
+      `${word} ok`
+    );
+    expect(() =>
+      decodeText(new Uint8Array([65]), 'x-unknown', invalid)
+    ).toThrow(RangeError);
+  });
 
   it('only uses the fallback for unsupported labels', () => {
     const bytes = new Uint8Array([0xc3, 0xa9]);
@@ -59,6 +79,16 @@ describe('charset fallback', () => {
 describe('charset decoder cache', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('does not cache a transient decoder error as an unsupported label', () => {
+    const error = new TypeError('Decoder unavailable');
+    vi.spyOn(globalThis, 'TextDecoder').mockImplementationOnce(function () {
+      throw error;
+    });
+    const bytes = new Uint8Array([65]);
+    expect(() => decodeText(bytes, 'utf-16be')).toThrow(error);
+    expect(decodeText(new Uint8Array([0, 65]), 'utf-16be')).toBe('A');
   });
 
   it('reuses decoders across Q and B words with the same charset', () => {

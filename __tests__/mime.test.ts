@@ -1,8 +1,15 @@
 import { decodeMimeWord, decodeMimeWords, isMimeWord } from '../src/index.js';
 
+function expectPreservedWord(input: string) {
+  expect(decodeMimeWord(input)).toBe(input);
+  const header = `=?utf-8?Q?one?=  ${input}\t=?utf-8?B?dHdv?= =?utf-8?Q?!?=`;
+  expect(decodeMimeWords(header)).toBe(`one  ${input}\ttwo!`);
+}
+
 describe('MIME word validation', () => {
   it.each([
     '=??Q?abc?=',
+    '=??B?YWJj?=',
     '=?*en?Q?abc?=',
     '=?utf-8*en*fr?Q?abc?=',
     '=?utf/8?Q?abc?=',
@@ -14,6 +21,7 @@ describe('MIME word validation', () => {
     '=?utf-8?Q?a\tb?=',
     '=?utf-8?Q?a\r\nb?=',
     '=?utf-8?Q?\0?=',
+    '=?utf-8?Q?\x7f?=',
     '=?utf-8?Q?😀?=',
     '=?utf-8?Q?abc=?=',
     '=?utf-8?Q?=F?=',
@@ -22,12 +30,13 @@ describe('MIME word validation', () => {
     '=?utf-8?B?!!!!?=',
     '=?utf-8?B?====?=',
     '=?utf-8?B?A===?=',
+    '=?utf-8?B?Y=Q=?=',
     '=?utf-8?B?YQ==Yg==?=',
     '=?utf-8?B?-_AA?=',
     `=?utf-8?Q?${'a'.repeat(64)}?=`,
   ])('rejects and preserves malformed input %j', input => {
     expect(isMimeWord(input)).toBe(false);
-    expect(decodeMimeWord(input)).toBe(input);
+    expectPreservedWord(input);
   });
 
   it.each([
@@ -39,6 +48,16 @@ describe('MIME word validation', () => {
   ])('accepts and decodes %j', (input, expected) => {
     expect(isMimeWord(input)).toBe(true);
     expect(decodeMimeWord(input)).toBe(expected);
+    expect(decodeMimeWords(input)).toBe(expected);
+  });
+
+  it('still validates long payloads when the length limit is relaxed', () => {
+    const options = { allowOverlongWords: true, fallbackEncoding: 'utf-8' };
+    const badQ = `=?utf-8?Q?${'a'.repeat(64)}=G0?=`;
+    const badB = `=?utf-8?B?${'YQ=='.repeat(16)}?=`;
+    expect(decodeMimeWords(`${badQ}  ${badB} =?utf-8?Q?ok?=`, options)).toBe(
+      `${badQ}  ${badB} ok`
+    );
   });
 });
 
@@ -92,17 +111,21 @@ describe('MIME word recovery', () => {
     '=?utf-8?B?/w==?=',
   ])('preserves syntactically valid but undecodable words %j', input => {
     expect(isMimeWord(input)).toBe(true);
-    expect(decodeMimeWord(input)).toBe(input);
+    expectPreservedWord(input);
   });
 
-  it.each([
-    '=?utf-8?B?A?=',
-    '=?utf-8?Q?=ZZ?=',
-    '=?x-unknown?B?YQ==?=',
-    '=?x-unknown?Q?hello?=',
-  ])('continues decoding on both sides of %j', input => {
-    expect(
-      decodeMimeWords(`=?utf-8?Q?one?= ${input} =?utf-8?B?dHdv?= =?utf-8?Q?!?=`)
-    ).toBe(`one ${input} two!`);
+  it('preserves adjacent failures and resumes joining valid folded words', () => {
+    const failures = '=??Q?ABC?=  =?utf-8?B?!!!!?=\t=?x-unknown?Q?hello?=';
+    const valid = '=?utf-8?Q?caf?=\r\n\t=?utf-8?B?w6k=?=';
+    expect(decodeMimeWords(`${failures}\r\n ${valid}  ${failures}`)).toBe(
+      `${failures}\r\n café  ${failures}`
+    );
+  });
+
+  it('keeps each encoded word independent across a long folded header', () => {
+    const pair = '=?utf-8?Q?A=00?=\r\n =?utf-8?B?Qg==?=';
+    expect(decodeMimeWords(Array(2048).fill(pair).join('\r\n '))).toBe(
+      'A\0B'.repeat(2048)
+    );
   });
 });

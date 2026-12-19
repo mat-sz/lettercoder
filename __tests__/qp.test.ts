@@ -53,9 +53,26 @@ describe('quoted-printable byte output', () => {
     expect(decodeQuotedPrintable(input)).toEqual(bytes);
   });
 
-  it('does not retain a large backing buffer for a small result', () => {
-    const bytes = decodeQuotedPrintable('=\r\n'.repeat(100_000) + '=41');
-    expect(bytes).toEqual(new Uint8Array([65]));
-    expect(bytes.buffer.byteLength).toBe(1);
+  it.each([
+    ['plain lines', 'A'.repeat(74) + '\r\n', 'A'.repeat(74) + '\r\n'],
+    ['hex escapes', '=41'.repeat(24) + '\r\n', 'A'.repeat(24) + '\r\n'],
+    ['short lines', 'X\r\n', 'X\r\n'],
+    ['soft breaks only', '=\r\n', ''],
+    ['padded soft breaks', '= \t\r\n', ''],
+  ])(
+    'returns a right-sized buffer for a large body of %s',
+    (_, line, decoded) => {
+      const count = Math.ceil((1024 * 1024) / line.length);
+      const bytes = decodeQuotedPrintable(line.repeat(count));
+      expect(bytes.byteLength).toBe(decoded.length * count);
+      expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+      expect(new TextDecoder().decode(bytes)).toBe(decoded.repeat(count));
+    }
+  );
+
+  it('keeps the final bytes after many soft breaks in a compact buffer', () => {
+    const bytes = decodeQuotedPrintable('=\r\n'.repeat(100_000) + '=41=00');
+    expect(bytes).toEqual(new Uint8Array([65, 0]));
+    expect(bytes.buffer.byteLength).toBe(2);
   });
 });
