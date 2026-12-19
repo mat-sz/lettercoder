@@ -85,3 +85,11 @@ describe('quoted-printable byte output', () => {
     expect(bytes.buffer.byteLength).toBe(2);
   });
 });
+
+it.each(['€', '😀', 'čĊ', '=AĀ', 'Ā=00', '\ud800'])(
+  'rejects code units outside the byte range in %j',
+  input => {
+    expect(() => decodeQuotedPrintable(input)).toThrow(RangeError);
+    expect(() => decodeQuotedPrintable(input, 'utf-8')).toThrow(RangeError);
+  }
+);

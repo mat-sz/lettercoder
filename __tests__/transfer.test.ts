@@ -71,3 +71,43 @@ describe('transfer encoding', () => {
     }
   );
 });
+
+it('returns browser-compatible buffers for allocating decoders', () => {
+  const bytes = encode('YQ==');
+  const results: Uint8Array<ArrayBuffer>[] = [
+    decodeBase64(bytes),
+    decodeQuotedPrintable('=61'),
+    decodeTransferEncoding(bytes, 'base64'),
+    decodeTransferEncoding('=61', 'quoted-printable'),
+    decodeTransferEncoding(bytes, ' BASE64 '),
+  ];
+  expect(new Blob(results).size).toBe(5);
+});
+
+it('preserves the input type for identity transfers and narrows decoded labels', () => {
+  const view = new Uint8Array(new SharedArrayBuffer(4));
+  view.set(encode('YQ=='));
+  const unchanged: Uint8Array<SharedArrayBuffer>[] = [
+    decodeTransferEncoding(view),
+    decodeTransferEncoding(view, undefined),
+    decodeTransferEncoding(view, ' Binary '),
+    decodeTransferEncoding(view, '7bit'),
+    decodeTransferEncoding(view, '8BIT'),
+  ];
+  for (const result of unchanged) expect(result).toBe(view);
+
+  const decoded: Uint8Array<ArrayBuffer>[] = [
+    decodeBase64(view),
+    decodeQuotedPrintable(view),
+    decodeTransferEncoding(view, '\t Base64 \r\n'),
+    decodeTransferEncoding('=61', 'Quoted-Printable'),
+  ];
+  expect(new Blob(decoded).size).toBe(7);
+
+  function transfer(label: string | undefined) {
+    return decodeTransferEncoding(view, label);
+  }
+  const dynamic: typeof view | Uint8Array<ArrayBuffer> = transfer('x-custom');
+  expect(dynamic).toBe(view);
+  expect(transfer('base64')).toEqual(encode('a'));
+});

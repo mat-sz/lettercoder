@@ -129,3 +129,28 @@ describe('MIME word recovery', () => {
     );
   });
 });
+
+it.each(['YR==', 'YWJ='])(
+  'preserves words with nonzero pad bits in %j',
+  value => {
+    const word = '=?utf-8?B?' + value + '?=';
+    expect(isMimeWord(word)).toBe(false);
+    expectPreservedWord(word);
+  }
+);
+
+it('scans long folds and preserves separators with invalid endings', () => {
+  const word = '=?utf-8?Q?A?=';
+  const folds = '\r\n \n\t'.repeat(100_000);
+  expect(decodeMimeWords(word + folds + word)).toBe('AA');
+  for (const gap of [
+    '\r',
+    ' \r\n',
+    '\n\n ',
+    '\r\n \r ',
+    '\n \v',
+    folds + '\n',
+  ]) {
+    expect(decodeMimeWords(word + gap + word)).toBe('A' + gap + 'A');
+  }
+});

@@ -161,3 +161,37 @@ describe('charset decoder cache', () => {
     expect(decoder).not.toHaveBeenCalled();
   });
 });
+
+describe('US-ASCII', () => {
+  it.each(['us-ascii', ' ASCII ', '\tUS-ASCII\r', 'ansi_x3.4-1968'])(
+    'validates %j independently of Windows-1252',
+    label => {
+      const bytes = new Uint8Array([0, 65, 127, 128, 195, 169, 255]);
+      expect(decodeText(bytes, label)).toBe('\0A\x7f����');
+      expect(() => decodeText(bytes, label, { fatal: true })).toThrow(
+        TypeError
+      );
+      expect(decodeText(bytes, label)).toBe('\0A\x7f����');
+      expect(decodeText(bytes.subarray(0, 3), label, { fatal: true })).toBe(
+        '\0A\x7f'
+      );
+      expect(decodeText(bytes.subarray(3, 4), 'windows-1252')).toBe('€');
+    }
+  );
+
+  it('validates ASCII even as a fallback and preserves undecodable words', () => {
+    const options = { fallbackEncoding: 'us-ascii' };
+    for (const word of [
+      '=?US-ASCII?B?gA==?=',
+      '=?ascii?Q?=FF?=',
+      '=?x-unknown?Q?=C3=A9?=',
+    ]) {
+      expect(decodeMimeWord(word, options)).toBe(word);
+      expect(decodeMimeWords('=?ascii?Q?ok?= ' + word, options)).toBe(
+        'ok ' + word
+      );
+    }
+    expect(decodeBase64('/w==', 'ascii')).toBe('�');
+    expect(decodeQuotedPrintable('=FF', 'us-ascii')).toBe('�');
+  });
+});

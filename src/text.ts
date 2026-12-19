@@ -1,16 +1,43 @@
 const MAX_CACHED_ENCODINGS = 128;
 const MAX_CACHED_LABEL_LENGTH = 64;
 
-// Each decode() is non-streaming. Never share a decoder between error modes.
-interface Decoders {
-  strict?: TextDecoder;
-  normal?: TextDecoder;
+interface Decoder {
+  decode(bytes: Uint8Array): string;
 }
 
-const utf8: Decoders = {};
+// WHATWG TextDecoder maps ASCII to Windows-1252, which accepts high bytes.
+function asciiDecoder(fatal: boolean): Decoder {
+  const decoder = new TextDecoder('utf-8');
+  return {
+    decode(bytes) {
+      let input = bytes;
+      for (let i = 0; i < bytes.length; i++) {
+        if (bytes[i] <= 127) continue;
+        if (fatal) throw new TypeError('Invalid US-ASCII byte');
+        // UTF-8 produces exactly one replacement character for each 0xff.
+        if (input === bytes) input = new Uint8Array(bytes);
+        input[i] = 0xff;
+      }
+      return decoder.decode(input);
+    },
+  };
+}
+
+// Each decode() is non-streaming. Never share a decoder between error modes.
+interface Decoders {
+  readonly label: string;
+  strict?: Decoder | null;
+  normal?: Decoder | null;
+}
+
+const utf8: Decoders = { label: 'utf-8' };
 const decoders = new Map<string, Decoders | null>();
 
-function createDecoder(label: string, fatal: boolean): TextDecoder | null {
+const ASCII_LABEL =
+  /^[\t\n\f\r ]*(?:us-ascii|ascii|ansi_x3\.4-1968|iso-ir-6|csascii|us|iso646-us|ibm367|cp367)[\t\n\f\r ]*$/i;
+
+function createDecoder(label: string, fatal: boolean): Decoder | null {
+  if (ASCII_LABEL.test(label)) return asciiDecoder(fatal);
   try {
     return new TextDecoder(label, { fatal });
   } catch (error) {
@@ -19,15 +46,16 @@ function createDecoder(label: string, fatal: boolean): TextDecoder | null {
   }
 }
 
-function cachedDecoder(label: string, fatal: boolean): TextDecoder | null {
+function cachedDecoder(label: string, fatal: boolean): Decoder | null {
   const mode = fatal ? 'strict' : 'normal';
   let key = label === 'UTF-8' ? 'utf-8' : label;
   let entry = key === 'utf-8' ? utf8 : decoders.get(key);
   if (entry === undefined) {
-    // Normalize only on a miss. Never cache oversized or non-ASCII labels.
-    if (key.length > MAX_CACHED_LABEL_LENGTH || !/^[\x20-\x7e]*$/.test(key)) {
-      return createDecoder(label, fatal);
-    }
+    if (key.length > MAX_CACHED_LABEL_LENGTH) return createDecoder(key, fatal);
+    // Detach short labels before both the regex and the cache. Either can
+    // retain a sliced string's entire source message on V8.
+    key = key.split('').join('');
+    if (!/^[\x20-\x7e]*$/.test(key)) return createDecoder(key, fatal);
     const normalized = key.trim().toLowerCase();
     if (normalized !== key) {
       key = normalized;
@@ -37,7 +65,11 @@ function cachedDecoder(label: string, fatal: boolean): TextDecoder | null {
 
   if (entry === null) return null;
   if (entry) {
-    return (entry[mode] ??= new TextDecoder(key, { fatal }));
+    // A hit can still require the other error mode. Use the cache's copy
+    // even when the caller supplied a slice of a different message.
+    if (entry[mode] === undefined)
+      entry[mode] = createDecoder(entry.label, fatal);
+    return entry[mode];
   }
 
   const decoder = createDecoder(key, fatal);
@@ -46,7 +78,7 @@ function cachedDecoder(label: string, fatal: boolean): TextDecoder | null {
     const [oldest] = decoders.keys();
     decoders.delete(oldest);
   }
-  decoders.set(key, decoder ? { [mode]: decoder } : null);
+  decoders.set(key, decoder ? { label: key, [mode]: decoder } : null);
   return decoder;
 }
 
@@ -61,7 +93,7 @@ export function getTextDecoder(
   encoding: string | undefined,
   fallback: string | undefined,
   fatal = false
-): TextDecoder | null {
+): Decoder | null {
   if (!encoding && fallback) return cachedDecoder(fallback, fatal);
   const decoder = cachedDecoder(encoding ?? 'utf-8', fatal);
   return !decoder && fallback ? cachedDecoder(fallback, fatal) : decoder;

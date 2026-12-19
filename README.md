@@ -48,9 +48,11 @@ import { decodeMimeWords } from 'lettercoder';
 decodeMimeWords('=?x-unknown?Q?caf=C3=A9?=', { fallbackEncoding: 'utf-8' }); // café
 ```
 
+A word declared as US-ASCII must contain only bytes from 0 to 127. MIME decoding preserves the original word on a violation. For body text, `decodeText` replaces each invalid ASCII byte with `�` by default and throws a `TypeError` with `{ fatal: true }`.
+
 ### Transfer encoding
 
-`decodeBase64`, `decodeQuotedPrintable`, and `decodeTransferEncoding` accept a string or a `Uint8Array`, including Node.js buffers and subarray views. The two format-specific decoders still return bytes by default and text when you supply a charset.
+`decodeBase64`, `decodeQuotedPrintable`, and `decodeTransferEncoding` accept a string or a `Uint8Array`, including Node.js buffers and subarray views. The two format-specific decoders return a fresh `Uint8Array<ArrayBuffer>` by default and text when you supply a charset.
 
 ```ts
 import { base64DecodedLength, decodeTransferEncoding } from 'lettercoder';
@@ -63,9 +65,27 @@ new TextDecoder().decode(bytes); // Hello
 
 `decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit, binary and unknown encodings return the original input unchanged, including the same byte view. Charset conversion is a separate step.
 
-`base64DecodedLength` estimates output size without allocating the decoded body. It ignores whitespace and stops at padding. Use it for sizing valid data, not for input validation. The byte decoder rejects invalid alphabet characters and padding. String input retains the existing Base64 decoder behavior.
+`base64DecodedLength` estimates output size without allocating the decoded body. It ignores ASCII whitespace and stops at padding. Use it only to size valid data.
+
+### Streaming bodies
+
+Use `createBase64Decoder()` or `createQuotedPrintableDecoder()` to decode a body in chunks. Both expose the same `BodyDecoder` interface and accept strings and byte views, even in the same stream.
+
+```ts
+import { createQuotedPrintableDecoder } from 'lettercoder';
+
+const decoder = createQuotedPrintableDecoder();
+const chunks = [decoder.write('caf=C'), decoder.write('3=A9='), decoder.end()];
+await new Blob(chunks).text(); // café=
+```
+
+Consume the bytes from each `write()` as they arrive. Always call `end()` once and consume its bytes too. It flushes pending quoted-printable content and checks final Base64 padding. A failure can occur after earlier bytes were emitted. Discard the result if any call fails. The decoder closes on completion or error.
+
+Base64 keeps only partial bits and padding state between writes. Quoted-printable also buffers trailing spaces and tabs until it can distinguish transport padding from literal content. For text output, use one streaming `TextDecoder` across chunks because a character can span multiple writes.
 
 ### Base64 bodies (RFC 2045)
+
+Both strings and byte views accept standard and URL-safe Base64 digits and ignore ASCII whitespace. Invalid characters, missing or extra padding, data after padding, and nonzero unused bits throw `SyntaxError`. For example, `YQ==` decodes to `a` and `YR==` is rejected. MIME words accept only the standard alphabet and preserve invalid words verbatim.
 
 ```ts
 import { decodeBase64, decodeText } from 'lettercoder';
@@ -76,6 +96,8 @@ decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
 ```
 
 ### Quoted-Printable: UTF-8 (RFC 2045)
+
+String input represents raw bytes. Code units above 255 throw `RangeError`. Pass a `Uint8Array` when you already have the original message bytes. The charset argument controls how the decoded bytes are read as text.
 
 Both text and byte output preserve hard line endings, standalone carriage returns, and a final literal `=`. The decoder removes soft line breaks (`=\r\n` or `=\n`) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
 

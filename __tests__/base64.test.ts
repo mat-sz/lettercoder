@@ -45,3 +45,40 @@ describe('Base64 decoding', () => {
     }
   });
 });
+
+describe('Base64 validation', () => {
+  it.each([
+    '!!!!',
+    'YW!j',
+    'SGVs!!!!bG8=',
+    'YQ==Yg==',
+    'YWJj====',
+    'Y===',
+    'A',
+    'AA',
+    'AAA',
+    'AA=A',
+    'YQ=',
+    'YR==',
+    'YWJ=',
+    'Y R = =',
+    '___=',
+    'A\x80AA',
+  ])('rejects invalid data in both input forms %j', value => {
+    expect(() => decodeBase64(value)).toThrow(SyntaxError);
+    expect(() => decodeBase64(new TextEncoder().encode(value))).toThrow(
+      SyntaxError
+    );
+  });
+
+  it('rejects non-ASCII code units without truncating them to a digit', () => {
+    expect(() => decodeBase64('AAAŁ')).toThrow(SyntaxError);
+  });
+
+  it('decodes whitespace-heavy URL-safe input into an exact-sized buffer', () => {
+    const bytes = decodeBase64('- '.repeat(1024 * 1024));
+    expect(bytes.byteLength).toBe(3 * 256 * 1024);
+    expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+    expect(bytes.slice(-3)).toEqual(new Uint8Array([251, 239, 190]));
+  });
+});

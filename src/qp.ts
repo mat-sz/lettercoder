@@ -1,3 +1,4 @@
+import { bodyDecoder, type BodyDecoder } from './stream.js';
 import { codeAt, type LettercoderInput } from './input.js';
 
 const CHAR_SPACE = 0x20;
@@ -14,21 +15,16 @@ for (let i = 0; i < 6; i++) {
   HEX_DIGITS[0x61 + i] = 10 + i;
 }
 
-function hexByte(input: LettercoderInput, offset: number): number {
-  const high = HEX_DIGITS[codeAt(input, offset)];
-  const low = HEX_DIGITS[codeAt(input, offset + 1)];
-  // Missing or non-ASCII digits fall outside the table and fail these checks.
-  return high >= 0 && low >= 0 ? (high << 4) | low : -1;
-}
-
 /** Decode a validated RFC 2047 Q payload. Only literal underscores mean spaces. */
-export function decodeQBytes(input: string): Uint8Array {
+export function decodeQBytes(input: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(input.length);
   let written = 0;
   for (let i = 0; i < input.length; i++) {
     const code = codeAt(input, i);
     if (code === CHAR_EQUALS) {
-      bytes[written++] = hexByte(input, i + 1);
+      bytes[written++] =
+        (HEX_DIGITS[input.charCodeAt(i + 1)] << 4) |
+        HEX_DIGITS[input.charCodeAt(i + 2)];
       i += 2;
     } else {
       bytes[written++] = code === CHAR_UNDERSCORE ? CHAR_SPACE : code;
@@ -37,50 +33,106 @@ export function decodeQBytes(input: string): Uint8Array {
   return written === bytes.length ? bytes : bytes.subarray(0, written);
 }
 
+class QuotedPrintableState {
+  // Retain only undecided input between chunks: a literal '=' or '=H',
+  // trailing transport whitespace and a possible CR before LF.
+  private tail?: Uint8Array<ArrayBuffer>;
+  private length = 0;
+  private equals = false;
+  private firstHex = -1;
+  private cr = false;
+
+  decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
+    let { equals, firstHex, cr } = this;
+    let written = this.length;
+    let contentEnd = equals ? 1 : firstHex >= 0 ? 2 : 0;
+    const capacity = written + input.length;
+    let bytes = this.tail;
+    if (!bytes || capacity > bytes.length) {
+      // Grow geometrically for long runs of spaces split across many chunks.
+      bytes = new Uint8Array(Math.max(capacity, written * 2));
+      if (this.tail) bytes.set(this.tail.subarray(0, written));
+    }
+
+    for (let i = 0; i < input.length; i++) {
+      const code = codeAt(input, i);
+      if (code > 255)
+        throw new RangeError(
+          'Quoted-printable input must contain only byte values'
+        );
+
+      if (code === CHAR_LF) {
+        written = contentEnd;
+        if (equals) {
+          written--; // A literal '=', never an encoded '=3D', marks a soft break.
+        } else {
+          if (cr) bytes[written++] = CHAR_CR;
+          bytes[written++] = CHAR_LF;
+        }
+        cr = equals = false;
+        firstHex = -1;
+        contentEnd = written;
+        continue;
+      }
+
+      if (cr) {
+        // A standalone CR is literal content, including preceding whitespace.
+        contentEnd = written;
+        equals = cr = false;
+        firstHex = -1;
+      }
+      if (code === CHAR_CR) {
+        bytes[written++] = code;
+        cr = true;
+        continue;
+      }
+
+      if (firstHex >= 0) {
+        const low = HEX_DIGITS[code];
+        if (low >= 0) {
+          bytes[written - 2] = (firstHex << 4) | low;
+          firstHex = -1;
+          contentEnd = --written;
+          continue;
+        }
+        firstHex = -1;
+      }
+      if (code === CHAR_SPACE || code === CHAR_TAB) {
+        bytes[written++] = code;
+        continue;
+      }
+      if (equals && written === contentEnd && HEX_DIGITS[code] >= 0) {
+        firstHex = HEX_DIGITS[code];
+      }
+      equals = code === CHAR_EQUALS;
+      bytes[written++] = code;
+      contentEnd = written;
+    }
+
+    if (final) {
+      return bytes.subarray(0, cr ? written : contentEnd);
+    }
+
+    const ready = contentEnd - (equals ? 1 : firstHex >= 0 ? 2 : 0);
+    this.cr = cr;
+    this.equals = equals;
+    this.firstHex = firstHex;
+    this.length = written - ready;
+    if (ready === 0 && bytes.length <= this.length * 2) {
+      this.tail = bytes;
+      return new Uint8Array(0);
+    }
+    this.tail = this.length ? bytes.slice(ready, written) : undefined;
+    return ready === bytes.length ? bytes : bytes.subarray(0, ready);
+  }
+}
+
 export function decodeQuotedPrintableBytes(
   input: LettercoderInput
-): Uint8Array {
-  const bytes = new Uint8Array(input.length);
-  let written = 0;
-  let contentEnd = 0;
-  let pendingEquals = false;
+): Uint8Array<ArrayBuffer> {
+  return new QuotedPrintableState().decode(input, true);
+}
 
-  for (let i = 0; i < input.length; i++) {
-    let code = codeAt(input, i);
-
-    // Literal spaces and tabs are padding only if the line ends here.
-    if (code === CHAR_SPACE || code === CHAR_TAB) {
-      bytes[written++] = code;
-      continue;
-    }
-
-    const crlf = code === CHAR_CR && codeAt(input, i + 1) === CHAR_LF;
-    if (crlf || code === CHAR_LF) {
-      if (crlf) i++;
-      // Only a literal '=' can mark a soft break, never an encoded '=3D'.
-      written = contentEnd;
-      if (pendingEquals) {
-        written--;
-      } else {
-        if (crlf) bytes[written++] = CHAR_CR;
-        bytes[written++] = CHAR_LF;
-      }
-      pendingEquals = false;
-    } else {
-      pendingEquals = code === CHAR_EQUALS;
-      if (pendingEquals) {
-        const byte = hexByte(input, i + 1);
-        if (byte !== -1) {
-          code = byte;
-          pendingEquals = false;
-          i += 2;
-        }
-      }
-      bytes[written++] = code;
-    }
-    contentEnd = written;
-  }
-
-  // Without a following line break a pending '=' is literal content.
-  return contentEnd === bytes.length ? bytes : bytes.subarray(0, contentEnd);
+export function createQuotedPrintableDecoder(): BodyDecoder {
+  return bodyDecoder(new QuotedPrintableState());
 }

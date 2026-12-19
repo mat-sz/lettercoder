@@ -1,4 +1,4 @@
-import { decodeBase64Bytes } from './base64.js';
+import { decodeBase64Bytes, isBase64Word } from './base64.js';
 import { decodeQBytes } from './qp.js';
 import { getTextDecoder } from './text.js';
 
@@ -15,8 +15,7 @@ const CHARSET =
 
 // Keep MIME payload restrictions here. Body decoders accept more permissive input.
 const B_ENCODING = {
-  accepts: (value: string) =>
-    value.length % 4 === 0 && /^[a-zA-Z0-9+/]+={0,2}$/.test(value),
+  accepts: isBase64Word,
   decodeBytes: decodeBase64Bytes,
 };
 const Q_ENCODING = {
@@ -94,7 +93,15 @@ export function decodeMimeWord(
 }
 
 // Accept folded whitespace with either CRLF or LF, followed by space or tab.
-const LINEAR_WHITESPACE = /^(?:\r?\n)?[ \t]+(?:\r?\n[ \t]+)*$/;
+function isLinearWhitespace(input: string, start: number, end: number) {
+  for (let i = start; i < end; i++) {
+    if (input[i] === ' ' || input[i] === '\t') continue;
+    if (input[i] === '\r') i++;
+    if (input[i] !== '\n' || ++i >= end) return false;
+    if (input[i] !== ' ' && input[i] !== '\t') return false;
+  }
+  return end > start;
+}
 
 export function decodeMimeWords(
   input: string,
@@ -115,9 +122,11 @@ export function decodeMimeWords(
     if (decoded === undefined) continue;
 
     // Omit only the separator between two successfully decoded words.
-    const gap = input.slice(lastDecodedEnd, match.index);
-    if (lastDecodedEnd === 0 || !LINEAR_WHITESPACE.test(gap)) {
-      output += gap;
+    if (
+      lastDecodedEnd === 0 ||
+      !isLinearWhitespace(input, lastDecodedEnd, match.index)
+    ) {
+      output += input.slice(lastDecodedEnd, match.index);
     }
     output += decoded;
     lastDecodedEnd = atoms.lastIndex;
