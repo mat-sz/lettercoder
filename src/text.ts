@@ -14,7 +14,7 @@ const MAX_CACHED_ENCODINGS = 128;
 const MAX_UNSUPPORTED_LABELS = 256;
 const MAX_CACHED_LABEL_LENGTH = 64;
 
-interface Decoder {
+export interface Decoder {
   /** WHATWG name, or us-ascii and utf-16 for the two local decoders. */
   readonly encoding: string;
   decode(bytes: Uint8Array): string;

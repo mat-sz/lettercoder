@@ -79,7 +79,8 @@ describe('streaming bodies', () => {
     expect(b.write('YWJj')).toEqual(encode('abc'));
     expect(q.write('=61bc=')).toEqual(encode('abc'));
     expect(b.end()).toEqual(new Uint8Array());
-    expect(q.end()).toEqual(encode('='));
+    // A final '=' is a soft line break.
+    expect(q.end()).toEqual(new Uint8Array());
     for (const decoder of [q, b]) {
       expect(() => decoder.write('')).toThrow(/closed/);
       expect(() => decoder.end()).toThrow(/closed/);

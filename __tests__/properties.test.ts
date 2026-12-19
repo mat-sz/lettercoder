@@ -127,18 +127,37 @@ function referenceBase64(input: string, strict: boolean) {
     .replace(/[\t-\r ]/g, '')
     .replace(/-/g, '+')
     .replace(/_/g, '/');
-  const data = strict ? clean : clean.replace(/[^A-Za-z0-9+/=]/g, '');
-  if (clean && !data) throw new SyntaxError();
+  if (!strict) return referenceSegments(clean);
   let decoded: string;
   try {
-    decoded = atob(data);
+    decoded = atob(clean);
   } catch {
     throw new SyntaxError();
   }
-  const canonical = btoa(decoded);
-  if (canonical !== data && (strict || canonical.replace(/=+$/, '') !== data))
-    throw new SyntaxError();
+  if (btoa(decoded) !== clean) throw new SyntaxError();
   return octets(decoded);
+}
+
+// Permissive decoding skips stray characters and treats each run of '='
+// as the end of a segment. Each segment may omit its padding.
+function referenceSegments(clean: string) {
+  const data = clean.replace(/[^A-Za-z0-9+/=]/g, '');
+  if (clean && !/[A-Za-z0-9+/]/.test(data)) throw new SyntaxError();
+  let result = '';
+  for (const segment of data.split(/=+/)) {
+    if (!segment) continue;
+    if (segment.length % 4 === 1) throw new SyntaxError();
+    const padded = segment + '='.repeat((4 - (segment.length % 4)) % 4);
+    let decoded: string;
+    try {
+      decoded = atob(padded);
+    } catch {
+      throw new SyntaxError();
+    }
+    if (btoa(decoded) !== padded) throw new SyntaxError();
+    result += decoded;
+  }
+  return octets(result);
 }
 
 function referenceQP(input: string, strict: boolean) {
@@ -148,7 +167,8 @@ function referenceQP(input: string, strict: boolean) {
     const raw = parts[i];
     const ending = parts[i + 1] ?? '';
     const trimmed = raw.replace(/[ \t]+$/, '');
-    const soft = !!ending && trimmed.endsWith('=');
+    // A final '=' without a line ending is a soft break in permissive mode.
+    const soft = trimmed.endsWith('=') && (!!ending || !strict);
     const line = soft ? trimmed.slice(0, -1) : trimmed;
     if (
       strict &&

@@ -107,7 +107,7 @@ test('browser bundle of the installed package', async t => {
         dense: true,
         length: 5,
         bytes: 'Hello',
-        streamed: 'café=',
+        streamed: 'café',
         recovered: 'Hello',
         mime: 'café!',
         unsafePreserved: true,

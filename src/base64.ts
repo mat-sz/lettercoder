@@ -33,25 +33,37 @@ function digitAt(input: LettercoderInput, index: number) {
   return code <= 127 ? digits[code] : -1;
 }
 
+// Count the bytes a write completes, starting from the bits left over by
+// earlier writes. Strict decoding stops at padding. Permissive decoding
+// treats padding as the end of a segment and drops its leftover bits, so
+// concatenated bodies such as "YQ==Yg==" decode in full.
 // Without a budget this is an estimate: strict mode counts stray characters
 // without validating them. A decoder always supplies a budget, even Infinity.
-function digitCount(
+function byteCount(
   input: LettercoderInput,
   permissive: boolean,
   offset: number,
+  bits: number,
   maximum?: number,
-  maxDigits = Infinity
+  maxBytes = Infinity
 ) {
   let count = 0;
   for (let i = 0; i < input.length; i++) {
     const digit = digitAt(input, i);
-    if (digit === PADDING) break;
+    if (digit === PADDING) {
+      if (!permissive) break;
+      bits = 0;
+      continue;
+    }
     if (digit < 0) {
       if (permissive || digit === SPACE) continue;
       if (maximum !== undefined)
         throw new DecodeSyntaxError('BASE64_DIGIT', offset + i);
     }
-    if (++count > maxDigits && maximum !== undefined)
+    bits += 6;
+    if (bits < 8) continue;
+    bits -= 8;
+    if (++count > maxBytes && maximum !== undefined)
       throw new DecodeLimitError(maximum);
   }
   return count;
@@ -63,8 +75,7 @@ export function base64DecodedLength(
   options?: DecodeOptions
 ): number {
   checkInput(input);
-  const count = digitCount(input, decodeMode(options) === 'permissive', 0);
-  return Math.floor((count * 3) / 4);
+  return byteCount(input, decodeMode(options) === 'permissive', 0, 0);
 }
 
 function hasZeroPadBits(value: number, bits: number) {
@@ -102,24 +113,34 @@ class Base64State {
   decode(input: LettercoderInput, final: boolean, offset = 0): DecodedBytes {
     let { pending, bits, padding } = this;
     // Include residual bits from the previous write. Stop at the first
-    // digit that would complete one byte beyond the budget.
-    const availableBits = (this.maximum - this.emitted) * 8 + 7 - bits;
-    // Once padding starts, only its suffix and ignored characters are
-    // possible. Validate them in order without reserving any more bytes.
+    // digit that would complete one byte beyond the budget. Once strict
+    // padding starts, only its suffix and ignored characters are possible.
+    // Validate them in order without reserving any more bytes.
     const count = padding
       ? 0
-      : digitCount(
+      : byteCount(
           input,
           this.permissive,
           offset,
+          bits,
           this.maximum,
-          Math.floor(availableBits / 6)
+          this.maximum - this.emitted
         );
-    const output = new Uint8Array(Math.floor((count * 6 + bits) / 8));
+    const output = new Uint8Array(count);
     let written = 0;
     for (let i = 0; i < input.length; i++) {
       const digit = digitAt(input, i);
       if (digit === SPACE) continue;
+      if (digit === PADDING && this.permissive) {
+        // Padding ends the segment. Leftover bits must still be zero, and
+        // a single leftover digit has no byte representation.
+        if (bits === 6 || !hasZeroPadBits(pending, bits))
+          throw new DecodeSyntaxError('BASE64_PADDING', offset + i);
+        this.sawNoise = true;
+        pending = 0;
+        bits = 0;
+        continue;
+      }
       if (digit === PADDING) {
         // Two or three final digits leave four or two unused bits.
         padding++;

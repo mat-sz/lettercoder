@@ -48,12 +48,12 @@ Options are read from the object's own properties only. Inherited values, includ
 
 **Permissive mode is the default.** Pass `{ mode: 'strict' }` to reject malformed input, or `{ mode: 'permissive' }` to request recovery explicitly.
 
-| Input                                      | Permissive (default)                                            | Strict                                                                                                                                         |
-| ------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base64 body                                | Skips stray non-alphabet characters and accepts omitted padding | Rejects stray characters and missing padding                                                                                                   |
-| Quoted-printable body                      | Preserves malformed escapes and literal bytes                   | Rejects malformed escapes, lowercase hex escapes, lines over 76 characters, bare CR or LF, and unescaped bytes outside printable ASCII and tab |
-| Text with invalid bytes                    | Inserts `�` for invalid sequences                               | Throws `DecodeSyntaxError` with code `CHARSET_DATA`                                                                                            |
-| Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                         | Throws on the offending word                                                                                                                   |
+| Input                                      | Permissive (default)                                                                                  | Strict                                                                                                                                         |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base64 body                                | Skips stray non-alphabet characters, accepts omitted padding and decodes concatenated padded segments | Rejects stray characters, missing padding and data after padding                                                                               |
+| Quoted-printable body                      | Preserves malformed escapes and literal bytes                                                         | Rejects malformed escapes, lowercase hex escapes, lines over 76 characters, bare CR or LF, and unescaped bytes outside printable ASCII and tab |
+| Text with invalid bytes                    | Inserts `�` for invalid sequences                                                                     | Throws `DecodeSyntaxError` with code `CHARSET_DATA`                                                                                            |
+| Malformed, undecodable or unsafe MIME word | Leaves the word encoded                                                                               | Throws on the offending word                                                                                                                   |
 
 Both header modes reject unsafe controls and Unicode bidi controls in the final result by default. Both body modes reject unsupported transfer encoding labels by default; in permissive mode, set `rejectUnknownTransferEncoding: false` to pass them through.
 
@@ -83,6 +83,10 @@ Invalid byte sequences found during fatal charset conversion throw `DecodeSyntax
 ### String with mixed MIME words and regular words (RFC 2047)
 
 `decodeMimeWords` preserves safe whitespace in plain text and inside decoded words. It removes spaces, tabs, and folded whitespace only between adjacent words that both decode successfully. Raw CR or LF that remains in the result throws by default. Unfold headers before decoding when necessary.
+
+An encoded word must be separated from surrounding text by whitespace, or by delimiters allowed in structured headers: `(`, `,` or `;` before it, and `)`, `,`, `;` or `<` after it. This decodes words in comments and display names such as `(=?utf-8?Q?J=C3=B6rg?=)` and `=?utf-8?Q?J=C3=B6rg?=<j@example.com>`. Permissive mode also decodes words inside quoted strings such as `"=?utf-8?Q?J=C3=B6rg?="`, which RFC 2047 forbids but many mailers produce.
+
+RFC 2047 requires each encoded word to contain whole characters, but some mailers split a multibyte character across adjacent words. Permissive mode converts adjacent words in the same encoding, separated only by whitespace, as one byte sequence. For example, `=?utf-8?Q?J=C3?= =?utf-8?Q?=B6rg?=` decodes to `Jörg`. If the combined sequence is invalid or contains an unsafe control, each word is converted on its own and failing words stay encoded. Generic UTF-16 words are always converted separately because each payload carries its own byte order mark. Strict mode converts every word separately.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
@@ -152,7 +156,7 @@ decodeMimeWords('plain\r\nBcc: other'); // throws SyntaxError
 
 The legacy options `allowUnsafeControls` and `rejectUnsafeControls` are deprecated. Replace `allowUnsafeControls: true` with `unsafeControls: 'allow'`. The legacy `rejectUnsafeControls: false` still permits plain controls while preserving unsafe encoded words. Combining either legacy flag with `unsafeControls` throws `TypeError`. `isMimeWord` checks syntax alone.
 
-Strict mode requires MIME whitespace around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace as word boundaries and LF-only folds.
+Strict mode requires MIME whitespace or a structured-header delimiter around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace and quotes as word boundaries and LF-only folds.
 
 Unicode bidirectional controls in either plain or decoded text throw by default, including in strict mode. To inspect them in permissive mode, set `rejectBidiControls: false`. Pass `onBidiControl(codePoint, index)` to observe the first such control; the callback runs before rejection, and an error thrown by it propagates. The index counts UTF-16 code units.
 
@@ -175,7 +179,7 @@ new TextDecoder().decode(bytes); // Hello
 
 `decodeTransferEncoding` handles Base64 and quoted-printable labels case-insensitively. Missing, 7bit, 8bit and binary encodings return the original input unchanged, including the same byte view. Under [RFC 2045 §§2.7–2.8](https://www.rfc-editor.org/rfc/rfc2045.html#section-2.7), strict 7bit and 8bit input must use CRLF line endings, contain no NULs and have at most 998 octets per line. A final unterminated line is allowed. String code units are limited to 127 for 7bit and 255 for 8bit. Missing and blank labels default to 7bit. Binary input has no line or character restrictions. Unknown labels throw `RangeError` by default. In permissive mode, set `rejectUnknownTransferEncoding: false` to return them unchanged; strict mode always rejects them. Charset conversion is a separate step.
 
-`base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters and stops at padding. Use it only for sizing. It does not validate the input.
+`base64DecodedLength` estimates output size without allocating the decoded body. It follows the selected mode when counting characters. Strict mode stops at padding; permissive mode also counts later segments. Use it only for sizing. It does not validate the input.
 
 ### Limiting decoded attachments
 
@@ -213,7 +217,7 @@ import { createQuotedPrintableDecoder } from 'lettercoder';
 
 const decoder = createQuotedPrintableDecoder();
 const chunks = [decoder.write('caf=C'), decoder.write('3=A9='), decoder.end()];
-await new Blob(chunks).text(); // café=
+await new Blob(chunks).text(); // café (the final = is a soft line break)
 ```
 
 For throughput, start with chunks of 4–64 KiB when the source lets you choose. Each write returns an independent byte array, so combining tiny writes reduces allocation overhead. Consume the bytes from each `write()` as they arrive. Always call `end()` once and consume its bytes too. It flushes pending quoted-printable content and checks final Base64 padding. A failure can occur after earlier bytes were emitted. Discard the result if any call fails. The decoder closes on completion or error.
@@ -224,7 +228,7 @@ Base64 keeps only partial bits and padding state between writes. Quoted-printabl
 
 Both modes accept standard and URL-safe Base64 digits and ignore ASCII whitespace. Permissive decoding skips stray characters before assembling bytes. It accepts a missing padding suffix only when the unused bits are zero.
 
-Both modes throw `SyntaxError` for nonzero unused bits, a single leftover digit, partial or excess padding, digits after padding, or non-whitespace input with no digits. For example, `YQ==` decodes to `a` and `YR==` is rejected. Base64 MIME words always require the standard alphabet and canonical padding.
+Both modes throw `SyntaxError` for nonzero unused bits, a single leftover digit, or non-whitespace input with no digits. For example, `YQ==` decodes to `a` and `YR==` is rejected. Strict mode also rejects partial or excess padding and data after padding. Permissive mode treats a run of `=` as the end of a segment and decodes any following digits as a new segment, so bodies concatenated from separately encoded parts decode in full: `YQ==Yg==` decodes to `ab`. Base64 MIME words always require the standard alphabet and canonical padding.
 
 ```ts
 import { decodeBase64, decodeText } from 'lettercoder';
@@ -238,7 +242,7 @@ decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
 
 String input represents raw bytes. Code units above 255 throw `RangeError`. Pass a `Uint8Array` when you already have the original message bytes. The charset argument controls how the decoded bytes are read as text.
 
-Permissive text and byte output preserve hard line endings and standalone carriage returns. Strict mode requires CRLF line endings, uppercase hex escapes, and encoded lines of at most 76 characters before trailing transport padding. Spaces and tabs followed by content on the same line count toward the limit. The raw input budget includes all padding. A final literal `=` is preserved in permissive mode and throws `SyntaxError` in strict mode. The decoder removes soft line breaks (`=\r\n`, or `=\n` in permissive mode) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
+Permissive text and byte output preserve hard line endings and standalone carriage returns. Strict mode requires CRLF line endings, uppercase hex escapes, and encoded lines of at most 76 characters before trailing transport padding. Spaces and tabs followed by content on the same line count toward the limit. The raw input budget includes all padding. A final `=` ends the last line, so permissive mode removes it as a soft line break, as most decoders do. Strict mode throws `SyntaxError` for it because the line has no CRLF. The decoder removes soft line breaks (`=\r\n`, or `=\n` in permissive mode) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
 
 ```ts
 import { decodeQuotedPrintable } from 'lettercoder';

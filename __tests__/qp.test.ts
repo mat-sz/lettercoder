@@ -15,7 +15,7 @@ describe('quoted-printable transport padding', () => {
     ['=3D \t\r\n=3D= \t\r\nx', '=\r\n=x'],
     ['=C3= \t\r\n=A9', 'é'],
     ['=00= \n=00\t\r\n', '\0\0\r\n'],
-    ['end= \t', 'end='],
+    ['end= \t', 'end'],
     ['= \t\r\n=\t\n', ''],
   ])('decodes %j in text and byte modes', (input, expected) => {
     expect(decodeQuotedPrintable(input, 'utf-8')).toBe(expected);
@@ -26,7 +26,7 @@ describe('quoted-printable transport padding', () => {
 });
 
 describe('quoted-printable line endings', () => {
-  it.each(['=', 'hello=', 'hello\r\n=', 'a\rb\r', 'a=\rb', 'a\r\nb\nc\r'])(
+  it.each(['a\rb\r', 'a=\rb', 'a\r\nb\nc\r'])(
     'preserves literal input %j in byte and text modes',
     input => {
       expect(decodeQuotedPrintable(input)).toEqual(
@@ -36,9 +36,23 @@ describe('quoted-printable line endings', () => {
     }
   );
 
+  it.each([
+    ['=', ''],
+    ['hello=', 'hello'],
+    ['hello\r\n=', 'hello\r\n'],
+    ['hello= \t', 'hello'],
+    ['hello=4', 'hello=4'],
+    ['hello==', 'hello='],
+  ])('treats a final = in %j as a soft line break', (input, expected) => {
+    expect(decodeQuotedPrintable(input, 'utf-8')).toBe(expected);
+    expect(() =>
+      decodeQuotedPrintable(input, 'utf-8', { mode: 'strict' })
+    ).toThrow(SyntaxError);
+  });
+
   it('only removes soft breaks, preserving encoded and hard line endings', () => {
     const input = 'a=\r\nb=\nc=0D=0A=3D\r\nd=';
-    const expected = 'abc\r\n=\r\nd=';
+    const expected = 'abc\r\n=\r\nd';
     expect(decodeQuotedPrintable(input)).toEqual(
       new TextEncoder().encode(expected)
     );

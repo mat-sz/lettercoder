@@ -73,7 +73,7 @@ describe('transfer-decoded byte limits', () => {
     expect(b.write('==')).toHaveLength(0);
     expect(b.end()).toHaveLength(0);
     const q = createQuotedPrintableDecoder(one);
-    expect(q.write('a=')).toEqual(encode('a'));
+    expect(q.write('a=4')).toEqual(encode('a'));
     expect(() => q.end()).toThrow(
       expect.objectContaining({ name: 'DecodeLimitError', maximum: 1 })
     );

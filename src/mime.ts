@@ -11,7 +11,12 @@ import {
 } from './policy.js';
 import { decodeBase64Bytes, isBase64Word } from './base64.js';
 import { decodeQBytes } from './qp.js';
-import { charsetAllowlist, getTextDecoder, runDecoder } from './text.js';
+import {
+  charsetAllowlist,
+  getTextDecoder,
+  runDecoder,
+  type Decoder,
+} from './text.js';
 import { invisibleIndex } from './invisible.js';
 
 export interface MimeWordOptions extends DecodeOptions {
@@ -241,11 +246,18 @@ function checkAsciiReset(bytes: Uint8Array, offset: number) {
     throw new DecodeSyntaxError('MIME_ASCII_RESET', offset);
 }
 
-function tryDecodeMimeWord(
+interface WordBytes {
+  decoder: Decoder;
+  bytes: Uint8Array;
+}
+
+// Parse a word and transfer-decode its payload. Strict mode throws where
+// permissive mode returns undefined to keep the word encoded.
+function wordBytes(
   input: string,
   policy: HeaderPolicy,
-  offset = 0
-): string | undefined {
+  offset: number
+): WordBytes | undefined {
   const word = parseMimeWord(input, policy.allowOverlong);
   if (!word) {
     if (policy.strict && input.startsWith('=?'))
@@ -253,7 +265,6 @@ function tryDecodeMimeWord(
     return;
   }
 
-  let text: string;
   try {
     const decoder = getTextDecoder(
       word.charset,
@@ -273,6 +284,21 @@ function tryDecodeMimeWord(
     const bytes = word.decodeBytes(word.value);
     if (policy.strict && decoder.encoding === 'iso-2022-jp')
       checkAsciiReset(bytes, offset);
+    return { decoder, bytes };
+  } catch (error) {
+    if (policy.strict) throw error;
+    return;
+  }
+}
+
+// Convert transfer-decoded bytes to text and apply the control policy.
+function wordText(
+  { decoder, bytes }: WordBytes,
+  policy: HeaderPolicy,
+  offset: number
+): string | undefined {
+  let text: string;
+  try {
     text = runDecoder(decoder, bytes, true, offset);
   } catch (error) {
     if (policy.strict) throw error;
@@ -284,6 +310,15 @@ function tryDecodeMimeWord(
     return;
   }
   return text;
+}
+
+function tryDecodeMimeWord(
+  input: string,
+  policy: HeaderPolicy,
+  offset = 0
+): string | undefined {
+  const word = wordBytes(input, policy, offset);
+  return word && wordText(word, policy, offset);
 }
 
 function finishHeader(text: string, policy: HeaderPolicy) {
@@ -350,8 +385,42 @@ function isSeparator(input: string, offset: number, strict: boolean) {
   return true;
 }
 
+// RFC 2047 section 5 allows encoded words inside comments and in phrases,
+// where address punctuation can follow without whitespace. Encoded words
+// inside quoted strings violate the RFC but are common, so permissive mode
+// accepts quotes as delimiters too.
+function opensWord(char: string, strict: boolean) {
+  return (
+    char === '(' || char === ',' || char === ';' || (!strict && char === '"')
+  );
+}
+
+function closesWord(char: string, strict: boolean) {
+  return (
+    char === ')' ||
+    char === ',' ||
+    char === ';' ||
+    char === '<' ||
+    (!strict && char === '"')
+  );
+}
+
+// The end of a word shaped like "=?charset?X?text?=" starting at start, or
+// -1. Its parts cannot contain "?" or whitespace, so the third "?" must be
+// followed by "=".
+function encodedWordEnd(input: string, start: number, strict: boolean) {
+  let marks = 0;
+  for (let i = start + 2; i < input.length; i++) {
+    if (input[i] === '?') {
+      if (++marks === 3) return input[i + 1] === '=' ? i + 2 : -1;
+    } else if (isSeparator(input, i, strict)) return -1;
+  }
+  return -1;
+}
+
 // Look for candidate starts without running a global regex over the message.
-// Consume the entire atom so a malformed word cannot hide a nested match.
+// A well-formed word may end at a closing delimiter. Otherwise consume the
+// entire atom so a malformed word cannot hide a nested match.
 function scanWords(
   input: string,
   { strict, maximum }: HeaderPolicy,
@@ -360,13 +429,25 @@ function scanWords(
   let count = 0;
   let start = 0;
   while ((start = input.indexOf('=?', start)) !== -1) {
-    if (start && !isSeparator(input, start - 1, strict)) {
+    if (
+      start &&
+      !isSeparator(input, start - 1, strict) &&
+      !opensWord(input[start - 1], strict)
+    ) {
       start += 2;
       continue;
     }
     if (++count > maximum) throw new DecodeLimitError(maximum, 'maxMimeWords');
-    let end = start + 2;
-    while (end < input.length && !isSeparator(input, end, strict)) end++;
+    let end = encodedWordEnd(input, start, strict);
+    if (
+      end === -1 ||
+      (end < input.length &&
+        !isSeparator(input, end, strict) &&
+        !closesWord(input[end], strict))
+    ) {
+      end = start + 2;
+      while (end < input.length && !isSeparator(input, end, strict)) end++;
+    }
     visit?.(start, end);
     start = end;
   }
@@ -380,10 +461,7 @@ export function decodeMimeWords(
 
   let output = '';
   let lastDecodedEnd = 0;
-  scanWords(input, policy, (start, end) => {
-    const decoded = tryDecodeMimeWord(input.slice(start, end), policy, start);
-    if (decoded === undefined) return;
-
+  function emit(start: number, end: number, decoded: string) {
     // Omit only the separator between two successfully decoded words.
     if (
       !lastDecodedEnd ||
@@ -393,7 +471,59 @@ export function decodeMimeWords(
     }
     output += decoded;
     lastDecodedEnd = end;
+  }
+
+  // Some mailers split a multibyte character across adjacent words, which
+  // RFC 2047 forbids. Permissive mode converts a run of adjacent words in
+  // the same encoding as one byte sequence, as most mail clients do. If the
+  // run as a whole fails, each word is converted on its own.
+  type RunWord = WordBytes & { start: number; end: number };
+  let run: RunWord[] = [];
+  function flush() {
+    const words = run;
+    run = [];
+    if (words.length > 1) {
+      const bytes = new Uint8Array(
+        words.reduce((length, word) => length + word.bytes.length, 0)
+      );
+      let length = 0;
+      for (const word of words) {
+        bytes.set(word.bytes, length);
+        length += word.bytes.length;
+      }
+      const first = words[0];
+      const merged = wordText(
+        { decoder: first.decoder, bytes },
+        policy,
+        first.start
+      );
+      if (merged !== undefined) {
+        emit(first.start, words[words.length - 1].end, merged);
+        return;
+      }
+    }
+    for (const word of words) {
+      const decoded = wordText(word, policy, word.start);
+      if (decoded !== undefined) emit(word.start, word.end, decoded);
+    }
+  }
+
+  scanWords(input, policy, (start, end) => {
+    const word = wordBytes(input.slice(start, end), policy, start);
+    if (!word) return flush();
+    const previous = run[run.length - 1];
+    if (
+      !previous ||
+      policy.strict ||
+      // Generic UTF-16 reads a byte order mark from each payload.
+      word.decoder.encoding === 'utf-16' ||
+      word.decoder.encoding !== previous.decoder.encoding ||
+      !isLinearWhitespace(input, previous.end, start, false)
+    )
+      flush();
+    run.push({ ...word, start, end });
   });
+  flush();
 
   output += copyText(input.slice(lastDecodedEnd));
   return finishHeader(output, policy);

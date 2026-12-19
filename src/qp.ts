@@ -318,10 +318,12 @@ class QuotedPrintableState {
       contentEnd = written;
     }
 
+    // A final '=' ends the last line, so it is a soft line break. Strict
+    // mode rejects it below because the line has no CRLF.
     const ready = final
       ? cr
         ? written
-        : contentEnd
+        : contentEnd - (escape === EQUALS ? 1 : 0)
       : contentEnd - pendingLength(escape);
     if (ready > remaining) throw new DecodeLimitError(this.maximum);
     if (final && this.strict && cr)

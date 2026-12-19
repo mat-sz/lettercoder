@@ -63,19 +63,39 @@ describe('Base64 recovery', () => {
   );
 
   it.each([
+    ['AA==AAAA', [0, 0, 0, 0]],
+    ['YQ==Yg==', [97, 98]],
+    ['YQ=\r\nYg==\r\n', [97, 98]],
+    ['YQ=', [97]],
+    ['YWJj====', [97, 98, 99]],
+    ['YWJj=YQ', [97, 98, 99, 97]],
+  ])(
+    'recovers padded segments in %j only in permissive mode',
+    (input, expected) => {
+      for (const options of [undefined, permissive]) {
+        expect(decodeBase64(input, options)).toEqual(Uint8Array.from(expected));
+        for (let i = 0; i <= input.length; i++)
+          expect(stream(createBase64Decoder(options), input, i)).toEqual(
+            Uint8Array.from(expected)
+          );
+      }
+      expect(() => decodeBase64(input, strict)).toThrow(SyntaxError);
+    }
+  );
+
+  it.each([
     '!!!!',
     'QU!D',
-    'AA==AAAA',
     'YR==',
     'YWJ=',
     'YR',
     'YWJ',
-    'YQ=',
     'Y===',
     'A',
-    'YQ==Yg==',
     'AA=A',
-    'YWJj====',
+    'YQ==Y=',
+    'YQ==YR==',
+    '====',
   ])('rejects unrecoverable input %j in either mode', input => {
     for (const options of [undefined, permissive, strict]) {
       expect(() => decodeBase64(input, options)).toThrow(SyntaxError);
@@ -273,7 +293,7 @@ it('honors policy with nullable charset metadata and identity labels', () => {
 
 it('reports the first Base64 error consistently across every split', () => {
   for (const [input, mode] of [
-    ['YQ==YQ==', 'permissive'],
+    ['YQ==Y=', 'permissive'],
     ['YQ==!', 'strict'],
     ['!!YQ==', 'strict'],
     ['YQ=YQ', 'strict'],
