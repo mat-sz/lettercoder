@@ -195,3 +195,40 @@ describe('US-ASCII', () => {
     expect(decodeQuotedPrintable('=FF', 'us-ascii')).toBe('�');
   });
 });
+
+describe('MIME UTF-16 byte order', () => {
+  it('chooses the byte order independently for each body or encoded word', () => {
+    const be = '=?utf-16?Q?=FE=FF=00A?=';
+    const le = '=?UTF-16?Q?=FF=FEB=00?=';
+    const noBom = '=?utf-16?Q?=00C?=';
+    expect(decodeMimeWords([be, le, noBom].join(' '))).toBe('ABC');
+    expect(decodeQuotedPrintable('=FF=FEA=00', ' UTF-16 ')).toBe('A');
+    expect(decodeBase64('AEI=', 'utf-16')).toBe('B');
+    expect(
+      decodeText(Uint8Array.of(0, 65), 'unknown', {
+        fallbackEncoding: 'utf-16',
+      })
+    ).toBe('A');
+    expect(decodeQuotedPrintable('A=00', 'utf-16le')).toBe('A');
+    expect(decodeQuotedPrintable('=00A', 'utf-16be')).toBe('A');
+  });
+
+  it('checks invalid sequences and controls after selecting byte order', () => {
+    for (const word of [
+      '=?utf-16?Q?=FE=FF=00=0A?=',
+      '=?utf-16?Q?=FF=FE=0D=00?=',
+      '=?utf-16?Q?=00=00?=',
+    ]) {
+      expect(decodeMimeWord(word)).toBe(word);
+      expect(() => decodeMimeWords(word, { mode: 'strict' })).toThrow(
+        SyntaxError
+      );
+    }
+    for (const input of ['=FF=FEA', '=FE=FFA', 'A']) {
+      expect(decodeQuotedPrintable(input, 'utf-16')).toBe('�');
+      expect(() =>
+        decodeQuotedPrintable(input, 'utf-16', { mode: 'strict' })
+      ).toThrow(TypeError);
+    }
+  });
+});

@@ -208,3 +208,50 @@ describe('charset and header policy', () => {
     expect(() => decodeMimeWords('plain', options)).toThrow(TypeError);
   });
 });
+
+it('honors policy with nullable charset metadata and identity labels', () => {
+  for (const decode of [decodeBase64, decodeQuotedPrintable]) {
+    expect(() => decode('AAAA', null, { maxDecodedBytes: 0 })).toThrow(
+      RangeError
+    );
+    expect(() => decode('=GG', null, strict)).toThrow(SyntaxError);
+    expect(decode('AAAA', null)).toEqual(decode('AAAA'));
+  }
+  for (const label of ['binary', '7bit', 'other', undefined]) {
+    expect(() =>
+      decodeTransferEncoding('abc', label, {
+        mode: 'typo',
+      } as unknown as DecodeOptions)
+    ).toThrow(TypeError);
+  }
+});
+
+it('reports the first Base64 error consistently across every split', () => {
+  for (const [input, mode] of [
+    ['YQ==YQ==', 'permissive'],
+    ['YQ==!', 'strict'],
+    ['!!YQ==', 'strict'],
+    ['YQ=YQ', 'strict'],
+  ] as const) {
+    const options = { mode, maxDecodedBytes: 1 };
+    expect(() => decodeBase64(input, options)).toThrow(SyntaxError);
+    for (let i = 0; i <= input.length; i++)
+      expect(() => stream(createBase64Decoder(options), input, i)).toThrow(
+        SyntaxError
+      );
+  }
+});
+
+it('uses MIME whitespace in strict mode and recovers alternate separators by default', () => {
+  const q = '=?ascii?Q?A?=';
+  for (const gap of ['\u00a0', '\u2003', '\ufeff', '\n ']) {
+    expect(decodeMimeWords(q + gap + q)).toBe(
+      gap === '\n ' ? 'AA' : 'A' + gap + 'A'
+    );
+    expect(() => decodeMimeWords(q + gap + q, strict)).toThrow(SyntaxError);
+  }
+  expect(decodeMimeWords(q + ' \r\n\t' + q, strict)).toBe('AA');
+  expect(decodeMimeWords('plain\u00a0text ' + q, strict)).toBe(
+    'plain\u00a0text A'
+  );
+});

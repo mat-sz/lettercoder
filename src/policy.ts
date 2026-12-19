@@ -17,19 +17,25 @@ export interface BodyDecodeOptions extends DecodeOptions {
   maxDecodedBytes?: number;
 }
 
+type LimitName = 'maxDecodedBytes' | 'maxHeaderLength' | 'maxMimeWords';
+
 export class DecodeLimitError extends RangeError {
-  constructor(public readonly maximum: number) {
-    super(`maxDecodedBytes limit of ${maximum} exceeded`);
+  constructor(
+    public readonly maximum: number,
+    public readonly limit: LimitName = 'maxDecodedBytes'
+  ) {
+    super(`${limit} limit of ${maximum} exceeded`);
     this.name = 'DecodeLimitError';
   }
 }
 
 export function decodedLimit(options?: BodyDecodeOptions): number {
-  const max = options?.maxDecodedBytes;
+  return readLimit('maxDecodedBytes', options?.maxDecodedBytes);
+}
+
+export function readLimit(name: LimitName, max?: number): number {
   if (max === undefined) return Infinity;
   if (!Number.isSafeInteger(max) || max < 0)
-    throw new RangeError(
-      'Expected maxDecodedBytes to be a nonnegative safe integer'
-    );
+    throw new RangeError(`Expected ${name} to be a nonnegative safe integer`);
   return max;
 }

@@ -44,7 +44,7 @@ decodeQuotedPrintable('price=3D5', 'utf-8', { mode: 'strict' }); // price=5
 decodeTransferEncoding('YQ', 'base64', { mode: 'permissive' }); // Uint8Array [97]
 ```
 
-For byte output, pass options as the second argument to the format-specific decoders. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. The streaming factories take options when you create the decoder.
+For byte output, pass options as the second argument to the format-specific decoders. You can also pass a missing charset as `null` or `undefined` and supply options as the third argument. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. The streaming factories take options when you create the decoder.
 
 ### String with mixed MIME words and regular words (RFC 2047)
 
@@ -76,6 +76,21 @@ decodeMimeWords('=?x-unknown?Q?caf=C3=A9?=', { fallbackEncoding: 'utf-8' }); // 
 
 A word declared as US-ASCII must contain only bytes from 0 to 127. MIME decoding preserves the original word on a violation. For body text, `decodeText` replaces each invalid ASCII byte with `�` by default and throws a `TypeError` with `{ mode: 'strict' }` or `{ fatal: true }`. Either setting enables fatal charset validation.
 
+For generic `UTF-16`, the decoder checks each payload for a byte order mark and assumes big-endian order when it is absent, following [RFC 2781 §4.3](https://www.rfc-editor.org/rfc/rfc2781.html#section-4.3). Use `UTF-16LE` for little-endian data without a byte order mark. Other than generic UTF-16 and the ASCII checks above, charset support follows the platform's WHATWG `TextDecoder`. For example, `ISO-8859-1` uses the Windows-1252 mapping.
+
+### Header limits
+
+Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are optional nonnegative safe integers and default to unlimited. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. Use both limits when processing untrusted headers to bound scanning and charset lookup work.
+
+```ts
+import { decodeMimeWords } from 'lettercoder';
+
+const subject = '=?utf-8?Q?hello?=';
+decodeMimeWords(subject, { maxHeaderLength: 8192, maxMimeWords: 128 });
+```
+
+Exceeding either limit throws `DecodeLimitError` in both modes. Its `limit` property names the option and `maximum` gives the configured value. Body byte limits apply separately.
+
 ### Header safety
 
 Decode MIME words **after** parsing the header structure. By default, words that would introduce CR, LF, NUL, other C0 controls except tab, DEL, C1 controls or Unicode line and paragraph separators stay encoded. The check runs after charset conversion. Strict mode throws on those characters, including any that remain in plain text in the final result.
@@ -89,6 +104,10 @@ decodeMimeWords(word, { mode: 'strict' }); // throws SyntaxError
 ```
 
 Permissive decoding preserves existing plain text, including line endings. Treat the result as untrusted display text and use a mail header serializer for outgoing messages. For lossless inspection only, `{ allowUnsafeControls: true }` lets permissive decoding return control characters. Strict mode always rejects them. `isMimeWord` checks syntax alone.
+
+Strict mode requires MIME whitespace around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace as word boundaries and LF-only folds.
+
+To flag directional formatting without changing the displayed text, pass `onBidiControl(codePoint, index)`. The callback runs once for the first Unicode bidirectional control in the final string, including plain text. The index counts UTF-16 code units. An error thrown by the callback propagates to the caller.
 
 ### Transfer encoding
 
@@ -195,3 +214,7 @@ yarn test:browser
 ```
 
 Each suite packs the library and installs the tarball into a temporary project outside the repository. The unit suite (`yarn test --run`) does not require browsers.
+
+## Benchmarks
+
+Run `yarn bench` to rebuild and measure Base64, quoted-printable and MIME decoding on the local Node.js runtime. The script reports median elapsed times, changes in ArrayBuffer memory, and retained heap after decoding subjects sliced from larger messages. Memory deltas vary with garbage collection and can be negative.

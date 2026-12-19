@@ -9,6 +9,14 @@ import { decodeBase64Bytes } from './base64.js';
 import { decodeQuotedPrintableBytes } from './qp.js';
 import { decodeText } from './text.js';
 
+// A missing charset from a JavaScript mail parser may be null.
+function bodyOptions(
+  encoding: string | BodyDecodeOptions | null | undefined,
+  options?: BodyDecodeOptions
+) {
+  return encoding != null && typeof encoding === 'object' ? encoding : options;
+}
+
 /**
  * Decode standard or URL-safe Base64. Strict mode requires the complete
  * padding suffix and rejects characters outside the alphabet and whitespace.
@@ -19,7 +27,7 @@ export function decodeBase64(
 ): Uint8Array<ArrayBuffer>;
 export function decodeBase64(
   input: LettercoderInput,
-  encoding: undefined,
+  encoding: undefined | null,
   options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeBase64(
@@ -29,15 +37,15 @@ export function decodeBase64(
 ): string;
 export function decodeBase64(
   input: LettercoderInput,
-  encoding?: string,
+  encoding?: string | null,
   options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer> | string;
 export function decodeBase64(
   input: LettercoderInput,
-  encoding?: string | BodyDecodeOptions,
+  encoding?: string | BodyDecodeOptions | null,
   options?: BodyDecodeOptions
 ) {
-  const policy = typeof encoding === 'object' ? encoding : options;
+  const policy = bodyOptions(encoding, options);
   const bytes = decodeBase64Bytes(
     input,
     decodeMode(policy),
@@ -58,7 +66,7 @@ export function decodeQuotedPrintable(
 ): Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding: undefined,
+  encoding: undefined | null,
   options?: BodyDecodeOptions
 ): Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
@@ -68,15 +76,15 @@ export function decodeQuotedPrintable(
 ): string;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding?: string,
+  encoding?: string | null,
   options?: BodyDecodeOptions
 ): string | Uint8Array<ArrayBuffer>;
 export function decodeQuotedPrintable(
   input: LettercoderInput,
-  encoding?: string | BodyDecodeOptions,
+  encoding?: string | BodyDecodeOptions | null,
   options?: BodyDecodeOptions
 ) {
-  const policy = typeof encoding === 'object' ? encoding : options;
+  const policy = bodyOptions(encoding, options);
   const bytes = decodeQuotedPrintableBytes(
     input,
     decodeMode(policy),
@@ -132,6 +140,7 @@ export function decodeTransferEncoding(
     case 'quoted-printable':
       return decodeQuotedPrintable(input, options);
     default: {
+      decodeMode(options);
       const maximum = decodedLimit(options);
       if (input.length > maximum) throw new DecodeLimitError(maximum);
       return input;

@@ -82,3 +82,25 @@ describe('Base64 validation', () => {
     expect(bytes.slice(-3)).toEqual(new Uint8Array([251, 239, 190]));
   });
 });
+
+it('selects the native URL-safe alphabet and still handles mixed input', () => {
+  const native = vi
+    .fn<() => Uint8Array>()
+    .mockReturnValue(Uint8Array.of(251, 255));
+  class Bytes extends Uint8Array {}
+  Object.defineProperty(Bytes, 'fromBase64', { value: native });
+  vi.stubGlobal('Uint8Array', Bytes);
+  try {
+    decodeBase64('-_8=', { mode: 'strict' });
+    expect(native).toHaveBeenCalledWith('-_8=', {
+      alphabet: 'base64url',
+      lastChunkHandling: 'strict',
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(decodeBase64('+_8=', { mode: 'strict' })).toEqual(
+    Uint8Array.of(251, 255)
+  );
+  expect(() => decodeBase64('-_9=', { mode: 'strict' })).toThrow(SyntaxError);
+});

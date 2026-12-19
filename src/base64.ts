@@ -23,16 +23,21 @@ function isWhitespace(code: number) {
 function countDigits(
   input: LettercoderInput,
   permissive: boolean,
-  maximum = Infinity,
+  maximum?: number,
   maxDigits = Infinity
 ) {
   let count = 0;
   for (let i = 0; i < input.length; i++) {
     const code = codeAt(input, i);
     if (code === 61) break;
-    if (permissive ? digits[code] >= 0 : !isWhitespace(code)) {
-      if (++count > maxDigits) throw new DecodeLimitError(maximum);
+    if (!(digits[code] >= 0)) {
+      if (permissive || isWhitespace(code)) continue;
+      // The public length estimator does not validate. During decoding,
+      // reject invalid input before charging any subsequent digits.
+      if (maximum !== undefined) throw new SyntaxError('Invalid Base64 body');
     }
+    if (++count > maxDigits && maximum !== undefined)
+      throw new DecodeLimitError(maximum);
   }
   return count;
 }
@@ -83,12 +88,16 @@ class Base64State {
     // Include residual bits from the previous write. Stop at the first
     // digit that would complete one byte beyond the budget.
     const availableBits = (this.maximum - this.emitted) * 8 + 7 - bits;
-    const count = countDigits(
-      input,
-      this.permissive,
-      this.maximum,
-      Math.floor(availableBits / 6)
-    );
+    // Once padding starts, only its suffix and ignored characters are
+    // possible. Validate them in order without reserving any more bytes.
+    const count = padding
+      ? 0
+      : countDigits(
+          input,
+          this.permissive,
+          this.maximum,
+          Math.floor(availableBits / 6)
+        );
     const output = new Uint8Array(Math.floor((count * 6 + bits) / 8));
     let written = 0;
     for (let i = 0; i < input.length; i++) {
@@ -163,9 +172,13 @@ export function decodeBase64Bytes(
     typeof Uint8Array.fromBase64 === 'function'
   ) {
     try {
-      return Uint8Array.fromBase64(raw, { lastChunkHandling: 'strict' });
+      return Uint8Array.fromBase64(raw, {
+        alphabet:
+          raw.includes('-') || raw.includes('_') ? 'base64url' : 'base64',
+        lastChunkHandling: 'strict',
+      });
     } catch (error) {
-      // The native standard alphabet excludes URL-safe body data.
+      // Mixed alphabets and permissive recovery need the JS decoder.
       if (!(error instanceof SyntaxError)) throw error;
     }
   }

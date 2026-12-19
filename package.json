@@ -31,7 +31,9 @@
   ],
   "scripts": {
     "prepare": "npm run build",
-    "build": "npm run build:cjs && npm run build:esm",
+    "clean": "node -e \"for (const dir of ['lib/cjs', 'lib/esm']) require('node:fs').rmSync(dir, {recursive:true, force:true})\"",
+    "bench": "npm run build && node --expose-gc integration/bench.mjs",
+    "build": "npm run clean && npm run build:cjs && npm run build:esm",
     "build:esm": "tsc --module esnext --moduleResolution bundler --outDir lib/esm && echo '{\"type\": \"module\"}' > lib/esm/package.json",
     "build:cjs": "tsc --module commonjs --moduleResolution bundler --outDir lib/cjs && echo '{\"type\": \"commonjs\"}' > lib/cjs/package.json",
     "test": "vitest",

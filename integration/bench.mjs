@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import {
+  decodeBase64,
+  decodeQuotedPrintable,
+  decodeMimeWords,
+  DecodeLimitError,
+} from '../lib/esm/index.js';
+
+const mib = 1024 * 1024;
+function measure(label, run) {
+  run();
+  global.gc();
+  const before = process.memoryUsage().arrayBuffers;
+  const output = run();
+  const allocated = process.memoryUsage().arrayBuffers - before;
+  const times = Array.from({ length: 9 }, () => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  }).sort((a, b) => a - b);
+  console.log(label, {
+    medianMs: +times[4].toFixed(3),
+    outputLength: output.length,
+    arrayBufferDelta: allocated,
+  });
+}
+
+console.log(process.version, process.platform, process.arch);
+for (const [label, chunk] of [
+  ['standard', '+/8A'],
+  ['url-safe', '-_8A'],
+]) {
+  const body = chunk.repeat(mib);
+  measure('Base64 ' + label, () => decodeBase64(body));
+}
+for (const chunk of ['=41', '=\r\n', 'abc']) {
+  const body = chunk.repeat(Math.floor((4 * mib) / 3));
+  measure('QP ' + JSON.stringify(chunk), () => decodeQuotedPrintable(body));
+}
+const header = Array.from(
+  { length: 4096 },
+  (_, i) => '=?x-' + i + '?Q?A?='
+).join(' ');
+measure('Unknown labels', () => decodeMimeWords(header));
+measure('Unknown labels, capped', () => {
+  try {
+    return decodeMimeWords(header, { maxMimeWords: 128 });
+  } catch (error) {
+    if (!(error instanceof DecodeLimitError)) throw error;
+    return '';
+  }
+});
+
+// Keep only the subjects alive across GC. A sliced result can otherwise
+// pin every source message. An extra regex match could mask retention.
+function subject(index) {
+  const message =
+    '=?ascii?Q?hello?= longer plain suffix ' +
+    index +
+    '\r\n\r\n' +
+    'X'.repeat(8 * mib);
+  return decodeMimeWords(message.slice(0, message.indexOf('\r\n')));
+}
+global.gc();
+const startHeap = process.memoryUsage().heapUsed;
+const subjects = Array.from({ length: 8 }, (_, i) => subject(i));
+global.gc();
+console.log(
+  'Retained heap for eight subjects from 64 MiB of mail',
+  process.memoryUsage().heapUsed - startHeap
+);
+assert.equal(subjects[7], 'hello longer plain suffix 7');

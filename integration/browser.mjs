@@ -46,7 +46,26 @@ test('browser bundle of the installed package', async t => {
           }
         }
         const unsafe = '=?utf-8?Q?=0D=0A?=';
+        const newline = '=?utf-16?Q?=FE=FF=00=0A?=';
+        try {
+          lib.decodeMimeWords(unsafe, { maxMimeWords: 0 });
+          throw new Error('Missing header budget check');
+        } catch (error) {
+          if (
+            !(error instanceof lib.DecodeLimitError) ||
+            error.limit !== 'maxMimeWords'
+          )
+            throw error;
+        }
         return {
+          utf16: lib.decodeMimeWords(
+            '=?utf-16?Q?=FE=FF=00A?= =?utf-16?Q?=FF=FEB=00?= =?utf-16?Q?=00C?='
+          ),
+          newlinePreserved: lib.decodeMimeWord(newline) === newline,
+          urlSafe: [...lib.decodeBase64('-_8=', { mode: 'strict' })],
+          dense:
+            lib.decodeQuotedPrintable('=41'.repeat(25000), 'utf-8') ===
+            'A'.repeat(25000),
           length: lib.base64DecodedLength(input),
           bytes: lib.decodeText(lib.decodeTransferEncoding(input, 'base64')),
           streamed: await blob.text(),
@@ -59,6 +78,10 @@ test('browser bundle of the installed package', async t => {
         };
       });
       assert.deepEqual(result, {
+        utf16: 'ABC',
+        newlinePreserved: true,
+        urlSafe: [251, 255],
+        dense: true,
         length: 5,
         bytes: 'Hello',
         streamed: 'café=',

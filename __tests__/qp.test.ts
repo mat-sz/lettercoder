@@ -93,3 +93,28 @@ it.each(['€', '😀', 'čĊ', '=AĀ', 'Ā=00', '\ud800'])(
     expect(() => decodeQuotedPrintable(input, 'utf-8')).toThrow(RangeError);
   }
 );
+
+it('sizes large dense bodies before allocating output storage', () => {
+  const size = 32768;
+  const raw = '=41=\r\n'.repeat(size);
+  const Original = Uint8Array;
+  const allocations: number[] = [];
+  class Bytes extends Original {
+    static get [Symbol.species]() {
+      return Original;
+    }
+    constructor(length: number) {
+      allocations.push(length);
+      super(length);
+    }
+  }
+  vi.stubGlobal('Uint8Array', Bytes);
+  try {
+    const result = decodeQuotedPrintable(raw);
+    expect(result.length).toBe(size);
+    expect(result.every(byte => byte === 65)).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(allocations).toEqual([size]);
+});

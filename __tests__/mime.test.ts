@@ -158,3 +158,71 @@ it('scans long folds and preserves separators with invalid endings', () => {
     expect(decodeMimeWords(word + gap + word)).toBe('A' + gap + 'A');
   }
 });
+
+describe('header processing limits', () => {
+  const valid = '=?ascii?Q?A?=';
+  for (const decode of [decodeMimeWords, decodeMimeWord]) {
+    it(`enforces raw length and candidate count in ${decode.name}`, () => {
+      expect(
+        decode(valid, { maxHeaderLength: valid.length, maxMimeWords: 1 })
+      ).toBe('A');
+      expect(decode('plain', { maxMimeWords: 0 })).toBe('plain');
+      expect(() => decode('😀', { maxHeaderLength: 1 })).toThrow(
+        expect.objectContaining({
+          name: 'DecodeLimitError',
+          limit: 'maxHeaderLength',
+          maximum: 1,
+        })
+      );
+      expect(() => decode(valid, { maxMimeWords: 0 })).toThrow(
+        expect.objectContaining({
+          name: 'DecodeLimitError',
+          limit: 'maxMimeWords',
+          maximum: 0,
+        })
+      );
+      for (const value of [
+        -1,
+        0.5,
+        NaN,
+        Infinity,
+        Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        expect(() => decode('', { maxMimeWords: value })).toThrow(RangeError);
+        expect(() => decode('', { maxHeaderLength: value })).toThrow(
+          RangeError
+        );
+      }
+    });
+  }
+
+  it('charges unknown, malformed and oversized candidates before decoding', () => {
+    for (const word of ['=?unknown?Q?a?=', '=?bad', '=?' + 'X'.repeat(90)]) {
+      expect(() =>
+        decodeMimeWords(word + ' ' + valid, { maxMimeWords: 1 })
+      ).toThrow(/maxMimeWords/);
+    }
+    expect(decodeMimeWords('prefix=?foo ' + valid, { maxMimeWords: 1 })).toBe(
+      'prefix=?foo A'
+    );
+  });
+
+  it('reports the first bidi control in the final text only when requested', () => {
+    const onBidiControl = vi.fn<(codePoint: number, index: number) => void>();
+    const word = '=?utf-8?Q?=E2=80=AE?=';
+    expect(
+      decodeMimeWords(valid + ' ' + word + ' \u2066', { onBidiControl })
+    ).toBe('A\u202e \u2066');
+    expect(onBidiControl).toHaveBeenCalledExactlyOnceWith(0x202e, 1);
+    onBidiControl.mockClear();
+    expect(decodeMimeWord('😀\u061c', { onBidiControl })).toBe('😀\u061c');
+    expect(onBidiControl).toHaveBeenCalledExactlyOnceWith(0x61c, 2);
+    expect(() =>
+      decodeMimeWord(word, {
+        onBidiControl: () => {
+          throw new Error('bidi');
+        },
+      })
+    ).toThrow('bidi');
+  });
+});

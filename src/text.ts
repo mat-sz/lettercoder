@@ -25,6 +25,19 @@ function asciiDecoder(fatal: boolean): Decoder {
   };
 }
 
+// Generic MIME UTF-16 uses the BOM on each payload and defaults to BE
+// (RFC 2781 §4.3). The platform's "utf-16" alias always selects LE.
+function utf16Decoder(fatal: boolean): Decoder {
+  const be = new TextDecoder('utf-16be', { fatal });
+  const le = new TextDecoder('utf-16le', { fatal });
+  return {
+    decode(bytes) {
+      const decoder = bytes[0] === 0xff && bytes[1] === 0xfe ? le : be;
+      return decoder.decode(bytes);
+    },
+  };
+}
+
 // Each decode() is non-streaming. Never share a decoder between error modes.
 interface Decoders {
   readonly label: string;
@@ -41,6 +54,8 @@ const ASCII_LABEL =
 function createDecoder(label: string, fatal: boolean): Decoder | null {
   if (ASCII_LABEL.test(label)) return asciiDecoder(fatal);
   try {
+    if (/^[\t\n\f\r ]*utf-16[\t\n\f\r ]*$/i.test(label))
+      return utf16Decoder(fatal);
     return new TextDecoder(label, { fatal });
   } catch (error) {
     if (error instanceof RangeError) return null;

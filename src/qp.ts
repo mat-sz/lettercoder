@@ -43,6 +43,19 @@ export function decodeQBytes(input: string): Uint8Array<ArrayBuffer> {
 // A zero-length destination skips all stores while keeping the same scan.
 const countOnly = new Uint8Array(0);
 
+// Only pay for a sizing pass when many raw bytes will disappear. Sample
+// across the chunk so a plain-text prefix doesn't mask an escaped body.
+function denselyEscaped(input: LettercoderInput) {
+  if (input.length < 65536) return false;
+  let escapes = 0;
+  for (let block = 0; block < 8; block++) {
+    const start = Math.floor((block * input.length) / 8);
+    for (let i = start; i < start + 64; i++)
+      if (codeAt(input, i) === CHAR_EQUALS) escapes++;
+  }
+  return escapes >= 64;
+}
+
 function pendingLength(equals: boolean, firstHex: number) {
   return equals ? 1 : firstHex >= 0 ? 2 : 0;
 }
@@ -66,11 +79,13 @@ class QuotedPrintableState {
   private firstHex = -1;
   private cr = false;
 
-  decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
-    const remaining = this.maximum - this.emitted;
-    const upperBound = this.length + input.length;
-    let capacity = upperBound;
-    if (capacity > remaining) {
+  private bufferFor(
+    input: LettercoderInput,
+    final: boolean,
+    remaining: number
+  ) {
+    let capacity = this.length + input.length;
+    if (capacity > remaining || denselyEscaped(input)) {
       // Measure with the same state machine before allocating. A long run
       // of undecided padding needs only a count beyond the remaining budget.
       const size = this.scan(input, final, remaining, countOnly);
@@ -85,10 +100,16 @@ class QuotedPrintableState {
       if (this.tail) bytes.set(this.tail.subarray(0, this.length));
     }
 
+    return bytes;
+  }
+
+  decode(input: LettercoderInput, final: boolean): Uint8Array<ArrayBuffer> {
+    const remaining = this.maximum - this.emitted;
+    const bytes = this.bufferFor(input, final, remaining);
     const { ready, written, cr, equals, firstHex } = this.scan(
       input,
       final,
-      Math.min(remaining, upperBound),
+      remaining,
       bytes
     );
     if (final) return bytes.subarray(0, ready);
@@ -180,6 +201,25 @@ class QuotedPrintableState {
         if (written < bytes.length) bytes[written] = code;
         written++;
         continue;
+      }
+      // Complete escapes and soft breaks within one chunk need no pending
+      // state or intermediate stores. Partial and malformed ones fall through.
+      if (code === CHAR_EQUALS && !equals && i + 2 < input.length) {
+        const a = codeAt(input, i + 1);
+        const b = codeAt(input, i + 2);
+        if (a === CHAR_LF || (a === CHAR_CR && b === CHAR_LF)) {
+          contentEnd = written;
+          i += a === CHAR_LF ? 1 : 2;
+          continue;
+        }
+        const high = HEX_DIGITS[a];
+        const low = HEX_DIGITS[b];
+        if (high >= 0 && low >= 0) {
+          if (written < bytes.length) bytes[written] = (high << 4) | low;
+          contentEnd = ++written;
+          i += 2;
+          continue;
+        }
       }
       if (this.strict && (code < 32 || code > 126))
         throw new SyntaxError('Invalid quoted-printable literal');

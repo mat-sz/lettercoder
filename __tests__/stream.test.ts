@@ -141,3 +141,23 @@ describe('streaming bodies', () => {
     expect(() => decoder.end()).toThrow(/closed/);
   });
 });
+
+it('preserves both tails around large dense quoted-printable chunks', () => {
+  const count = 30000;
+  for (const maxDecodedBytes of [undefined, count + 2]) {
+    const decoder = createQuotedPrintableDecoder({
+      mode: 'strict',
+      maxDecodedBytes,
+    });
+    const result = join([
+      decoder.write('=4'),
+      decoder.write(encode('1' + '=42'.repeat(count) + '= \t\r')),
+      decoder.write('\n=4'),
+      decoder.write('3'),
+      decoder.end(),
+    ]);
+    expect(new TextDecoder().decode(result)).toBe(
+      'A' + 'B'.repeat(count) + 'C'
+    );
+  }
+});

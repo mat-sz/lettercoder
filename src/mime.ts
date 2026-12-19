@@ -1,4 +1,9 @@
-import { decodeMode, type DecodeOptions } from './policy.js';
+import {
+  DecodeLimitError,
+  decodeMode,
+  readLimit,
+  type DecodeOptions,
+} from './policy.js';
 import { decodeBase64Bytes, isBase64Word } from './base64.js';
 import { decodeQBytes } from './qp.js';
 import { getTextDecoder } from './text.js';
@@ -10,6 +15,12 @@ export interface MimeWordOptions extends DecodeOptions {
   fallbackEncoding?: string;
   /** Accept encoded words beyond the RFC 2047 limit of 75 characters. */
   allowOverlongWords?: boolean;
+  /** Maximum raw header length in UTF-16 code units. */
+  maxHeaderLength?: number;
+  /** Count all candidate words, including malformed and unknown ones. */
+  maxMimeWords?: number;
+  /** Called once for the first Unicode bidi control in the resulting text. */
+  onBidiControl?: (codePoint: number, index: number) => void;
 }
 
 const MIME_WORD = /^=\?([^?]+)\?([bq])\?([^?]+)\?=$/i;
@@ -33,6 +44,12 @@ interface ParsedMimeWord {
   decodeBytes: (value: string) => Uint8Array;
 }
 
+// Prefixing before slicing makes V8 flatten a new string instead of
+// retaining the whole source email in the result or in RegExp match state.
+function copyText(value: string): string {
+  return (' ' + value).slice(1);
+}
+
 function parseMimeWord(
   input: string,
   options?: MimeWordOptions
@@ -41,7 +58,8 @@ function parseMimeWord(
     return;
   }
 
-  const match = MIME_WORD.exec(input);
+  if (!input.startsWith('=?')) return;
+  const match = MIME_WORD.exec(copyText(input));
   if (!match) {
     return;
   }
@@ -120,26 +138,80 @@ function tryDecodeMimeWord(
   }
 }
 
+function wordBudget(input: string, options?: MimeWordOptions) {
+  const maximum = readLimit('maxHeaderLength', options?.maxHeaderLength);
+  if (input.length > maximum)
+    throw new DecodeLimitError(maximum, 'maxHeaderLength');
+  return readLimit('maxMimeWords', options?.maxMimeWords);
+}
+
+function finishHeader(
+  text: string,
+  strict: boolean,
+  options?: MimeWordOptions
+) {
+  if (strict) checkHeaderText(text);
+  if (options?.onBidiControl) {
+    const index = text.search(/\p{Bidi_Control}/u);
+    if (index >= 0) options.onBidiControl(text.charCodeAt(index), index);
+  }
+  return text;
+}
+
 export function decodeMimeWord(
   input: string,
   options?: MimeWordOptions
 ): string {
   const strict = decodeMode(options) === 'strict';
-  return (
-    tryDecodeMimeWord(input, strict, options) ??
-    (strict ? checkHeaderText(input) : input)
-  );
+  const maximum = wordBudget(input, options);
+  if (maximum === 0 && input.startsWith('=?'))
+    throw new DecodeLimitError(maximum, 'maxMimeWords');
+  const decoded = tryDecodeMimeWord(input, strict, options);
+  return finishHeader(decoded ?? copyText(input), strict, options);
 }
 
-// Accept folded whitespace with either CRLF or LF, followed by space or tab.
-function isLinearWhitespace(input: string, start: number, end: number) {
+// In permissive mode accept LF-only folds from normalized messages.
+function isLinearWhitespace(
+  input: string,
+  start: number,
+  end: number,
+  strict: boolean
+) {
   for (let i = start; i < end; i++) {
     if (input[i] === ' ' || input[i] === '\t') continue;
     if (input[i] === '\r') i++;
+    else if (strict) return false;
     if (input[i] !== '\n' || ++i >= end) return false;
     if (input[i] !== ' ' && input[i] !== '\t') return false;
   }
   return end > start;
+}
+
+function isSeparator(char: string, strict: boolean) {
+  if (char === ' ' || char === '\t' || char === '\r' || char === '\n')
+    return true;
+  if (char > ' ' && char <= '~') return false;
+  if (!/\s/.test(char)) return false;
+  if (strict) throw new SyntaxError('Invalid MIME word separator');
+  return true;
+}
+
+// Look for candidate starts without running a global regex over the message.
+// Consume the entire atom so a malformed word cannot hide a nested match.
+function* wordSpans(input: string, strict: boolean, maximum: number) {
+  let count = 0;
+  let start = 0;
+  while ((start = input.indexOf('=?', start)) !== -1) {
+    if (start && !isSeparator(input[start - 1], strict)) {
+      start += 2;
+      continue;
+    }
+    if (++count > maximum) throw new DecodeLimitError(maximum, 'maxMimeWords');
+    let end = start + 2;
+    while (end < input.length && !isSeparator(input[end], strict)) end++;
+    yield { start, end };
+    start = end;
+  }
 }
 
 export function decodeMimeWords(
@@ -147,31 +219,24 @@ export function decodeMimeWords(
   options?: MimeWordOptions
 ): string {
   const strict = decodeMode(options) === 'strict';
-  if (!input.includes('=?')) {
-    return strict ? checkHeaderText(input) : input;
-  }
-
-  const atoms = /\S+/g;
+  const maximum = wordBudget(input, options);
   let output = '';
   let lastDecodedEnd = 0;
-  let match;
-  while ((match = atoms.exec(input))) {
-    const atom = match[0];
-    if (!atom.startsWith('=?')) continue;
-    const decoded = tryDecodeMimeWord(atom, strict, options);
+  for (const { start, end } of wordSpans(input, strict, maximum)) {
+    const decoded = tryDecodeMimeWord(input.slice(start, end), strict, options);
     if (decoded === undefined) continue;
 
     // Omit only the separator between two successfully decoded words.
     if (
-      lastDecodedEnd === 0 ||
-      !isLinearWhitespace(input, lastDecodedEnd, match.index)
+      !lastDecodedEnd ||
+      !isLinearWhitespace(input, lastDecodedEnd, start, strict)
     ) {
-      output += input.slice(lastDecodedEnd, match.index);
+      output += copyText(input.slice(lastDecodedEnd, start));
     }
     output += decoded;
-    lastDecodedEnd = atoms.lastIndex;
+    lastDecodedEnd = end;
   }
 
-  output += input.slice(lastDecodedEnd);
-  return strict ? checkHeaderText(output) : output;
+  output += copyText(input.slice(lastDecodedEnd));
+  return finishHeader(output, strict, options);
 }
