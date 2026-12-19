@@ -51,6 +51,15 @@ describe('quoted-printable byte output', () => {
       b => '=' + b.toString(16).padStart(2, '0')
     ).join('= \t\r\n');
     expect(decodeQuotedPrintable(input)).toEqual(bytes);
+    expect(decodeQuotedPrintable(input.toUpperCase())).toEqual(bytes);
+  });
+
+  it('leaves invalid hex digits and incomplete escapes literal', () => {
+    const input = '=G0=:1=0/=A\x80=\xff0=00=F';
+    const expected = Uint8Array.from('=G0=:1=0/=A\x80=\xff0\0=F', char =>
+      char.charCodeAt(0)
+    );
+    expect(decodeQuotedPrintable(input)).toEqual(expected);
   });
 
   it.each([

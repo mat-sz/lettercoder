@@ -1,6 +1,5 @@
-export { decodeBase64 } from './base64.js';
+export { decodeBase64, decodeQuotedPrintable } from './body.js';
 export { decodeText, type TextDecodeOptions } from './text.js';
-export { decodeQuotedPrintable } from './qp.js';
 export {
   decodeMimeWord,
   decodeMimeWords,

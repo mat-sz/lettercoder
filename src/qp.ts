@@ -1,5 +1,3 @@
-import { decodeText } from './text.js';
-
 const CHAR_SPACE = 0x20;
 const CHAR_TAB = 0x09;
 const CHAR_CR = 0x0d;
@@ -7,17 +5,18 @@ const CHAR_LF = 0x0a;
 const CHAR_EQUALS = 0x3d;
 const CHAR_UNDERSCORE = 0x5f;
 
-function hexDigit(code: number): number {
-  if (code >= 0x30 && code <= 0x39) return code - 0x30;
-  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10;
-  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10;
-  return -1;
+const HEX_DIGITS = new Int8Array(128).fill(-1);
+for (let i = 0; i < 10; i++) HEX_DIGITS[0x30 + i] = i;
+for (let i = 0; i < 6; i++) {
+  HEX_DIGITS[0x41 + i] = 10 + i;
+  HEX_DIGITS[0x61 + i] = 10 + i;
 }
 
 function hexByte(input: string, offset: number): number {
-  const high = hexDigit(input.charCodeAt(offset));
-  const low = hexDigit(input.charCodeAt(offset + 1));
-  return high === -1 || low === -1 ? -1 : (high << 4) | low;
+  const high = HEX_DIGITS[input.charCodeAt(offset)];
+  const low = HEX_DIGITS[input.charCodeAt(offset + 1)];
+  // Missing or non-ASCII digits fall outside the table and fail these checks.
+  return high >= 0 && low >= 0 ? (high << 4) | low : -1;
 }
 
 /** Decode a validated RFC 2047 Q payload. Only literal underscores mean spaces. */
@@ -36,7 +35,7 @@ export function decodeQBytes(input: string): Uint8Array {
   return written === bytes.length ? bytes : bytes.subarray(0, written);
 }
 
-function decodeQuotedPrintableBytes(input: string): Uint8Array {
+export function decodeQuotedPrintableBytes(input: string): Uint8Array {
   const bytes = new Uint8Array(input.length);
   let written = 0;
   let contentEnd = 0;
@@ -80,28 +79,4 @@ function decodeQuotedPrintableBytes(input: string): Uint8Array {
 
   // Without a following line break a pending '=' is literal content.
   return contentEnd === bytes.length ? bytes : bytes.subarray(0, contentEnd);
-}
-
-/**
- * Decodes Quoted-Printable (RFC 2045) strings.
- * @param input
- * @param encoding Omit or pass undefined to return a Uint8Array.
- * @throws RangeError for an empty or unsupported encoding label.
- */
-export function decodeQuotedPrintable(
-  input: string,
-  encoding?: undefined
-): Uint8Array;
-export function decodeQuotedPrintable(input: string, encoding: string): string;
-export function decodeQuotedPrintable(
-  input: string,
-  encoding?: string | undefined
-): string | Uint8Array;
-export function decodeQuotedPrintable(input: string, encoding?: string) {
-  const bytes = decodeQuotedPrintableBytes(input);
-  if (encoding !== undefined) {
-    return decodeText(bytes, encoding);
-  }
-  // A small byte result should not retain the entire input-sized buffer.
-  return bytes.length === bytes.buffer.byteLength ? bytes : bytes.slice();
 }

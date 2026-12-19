@@ -73,10 +73,11 @@ function tryDecodeMimeWord(
   }
 
   try {
-    const decoder = getTextDecoder(word.charset, {
-      fallbackEncoding: options?.fallbackEncoding,
-      fatal: true,
-    });
+    const decoder = getTextDecoder(
+      word.charset,
+      options?.fallbackEncoding,
+      true
+    );
     if (!decoder) return;
 
     return decoder.decode(word.decodeBytes(word.value));

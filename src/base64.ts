@@ -1,5 +1,4 @@
 import { toByteArray } from 'base64-js';
-import { decodeText } from './text.js';
 
 export function decodeBase64Bytes(raw: string): Uint8Array {
   if (
@@ -15,15 +14,4 @@ export function decodeBase64Bytes(raw: string): Uint8Array {
     }
   }
   return toByteArray(raw.replace(/\s+/g, ''));
-}
-
-export function decodeBase64(input: string, encoding?: undefined): Uint8Array;
-export function decodeBase64(input: string, encoding: string): string;
-export function decodeBase64(
-  input: string,
-  encoding?: string
-): Uint8Array | string;
-export function decodeBase64(input: string, encoding?: string) {
-  const bytes = decodeBase64Bytes(input);
-  return encoding === undefined ? bytes : decodeText(bytes, encoding);
 }

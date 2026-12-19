@@ -5,7 +5,6 @@ import {
   decodeQuotedPrintable,
   decodeText,
 } from '../src/index.js';
-import { isSupportedEncoding } from '../src/text.js';
 
 describe('body decoder return types', () => {
   it.each([
@@ -116,26 +115,49 @@ describe('charset decoder cache', () => {
     expect(decodeMimeWord(word, { fallbackEncoding: 'iso-8859-1' })).toBe('Ã©');
   });
 
-  it('evicts old labels while caching repeated unknown charsets', () => {
+  it('keeps UTF-8 decoders when old unknown labels are evicted', () => {
+    const bytes = new Uint8Array([65]);
+    const word = '=?utf-8?Q?A?=';
+    expect(decodeText(bytes)).toBe('A');
+    expect(decodeMimeWord(word)).toBe('A');
     const decoder = vi.spyOn(globalThis, 'TextDecoder');
-    expect(isSupportedEncoding('unknown-0')).toBe(false);
-    for (let i = 1; i <= 128; i++) {
-      isSupportedEncoding('unknown-' + i);
+    for (let i = 0; i <= 128; i++) {
+      decodeMimeWord(`=?unknown-${i}?Q?A?=`);
     }
 
     decoder.mockClear();
-    expect(isSupportedEncoding('UNKNOWN-128')).toBe(false);
+    const recent = '=?UNKNOWN-128?Q?A?=';
+    expect(decodeMimeWord(recent)).toBe(recent);
+    expect(decodeText(bytes, 'UTF-8')).toBe('A');
+    expect(decodeText(bytes, ' Utf-8 ')).toBe('A');
+    expect(decodeMimeWord(word)).toBe('A');
     expect(decoder).not.toHaveBeenCalled();
-    expect(isSupportedEncoding('unknown-0')).toBe(false);
+    const evicted = '=?unknown-0?Q?A?=';
+    expect(decodeMimeWord(evicted)).toBe(evicted);
     expect(decoder).toHaveBeenCalledOnce();
-    expect(isSupportedEncoding('utf-8')).toBe(true);
   });
 
   it('does not cache oversized labels', () => {
     const decoder = vi.spyOn(globalThis, 'TextDecoder');
-    const label = 'x'.repeat(65);
-    expect(isSupportedEncoding(label)).toBe(false);
-    expect(isSupportedEncoding(label)).toBe(false);
+    const word = `=?${'x'.repeat(65)}?Q?A?=`;
+    expect(decodeMimeWord(word)).toBe(word);
+    expect(decodeMimeWord(word)).toBe(word);
     expect(decoder).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses one decoder across body formats and normalized labels', () => {
+    expect(decodeBase64('w6k=', 'iso-8859-1')).toBe('Ã©');
+    const decoder = vi.spyOn(globalThis, 'TextDecoder');
+    expect(decodeQuotedPrintable('=C3=A9', ' ISO-8859-1 ')).toBe('Ã©');
+    expect(decodeText(new Uint8Array([0xe9]), 'ISO-8859-1')).toBe('é');
+    expect(decoder).not.toHaveBeenCalled();
+  });
+
+  it('does not construct text decoders when returning raw bytes', () => {
+    const decoder = vi.spyOn(globalThis, 'TextDecoder');
+    const bytes = new Uint8Array([0xff, 0x00]);
+    expect(decodeBase64('/wA=')).toEqual(bytes);
+    expect(decodeQuotedPrintable('=FF=00')).toEqual(bytes);
+    expect(decoder).not.toHaveBeenCalled();
   });
 });
