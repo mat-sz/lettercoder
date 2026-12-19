@@ -1,0 +1,12 @@
+glob_matcher: doublestar
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: format
+      glob: '{src,__tests__}/**/*.{js,jsx,ts,tsx,json,css,scss,md}'
+      run: npx oxfmt --no-error-on-unmatched-pattern {staged_files}
+      stage_fixed: true
+    - name: lint
+      glob: '{src,__tests__}/**/*.{js,jsx,ts,tsx}'
+      run: npx oxlint {staged_files}

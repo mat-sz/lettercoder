@@ -15,7 +15,11 @@ export function decodeQAndQP(
   encoding?: string | undefined,
   isQ?: boolean
 ): string | Uint8Array;
-export function decodeQAndQP(input: string, encoding?: string, isQ = false) {
+export function decodeQAndQP(
+  input: string,
+  encoding?: string,
+  isQ = false
+): string | Uint8Array {
   const lines = input.replace(/\r/g, '').split('\n');
   let tempStr = '';
 

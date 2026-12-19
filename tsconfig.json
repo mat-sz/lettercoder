@@ -2,8 +2,8 @@
   "compilerOptions": {
     "target": "ES2020",
     "module": "NodeNext",
-    "esModuleInterop": false,
     "declaration": true,
+    "rootDir": "./src",
     "outDir": "./lib",
     "lib": ["ES2020", "DOM"],
     "strict": true,
