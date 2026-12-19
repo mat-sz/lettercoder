@@ -1,7 +1,7 @@
 import { toByteArray } from 'base64-js';
 import { decodeText } from './text.js';
 
-function decodeBytes(raw: string): Uint8Array {
+export function decodeBase64Bytes(raw: string): Uint8Array {
   if (
     'fromBase64' in Uint8Array &&
     typeof Uint8Array.fromBase64 === 'function'
@@ -24,6 +24,6 @@ export function decodeBase64(
   encoding?: string
 ): Uint8Array | string;
 export function decodeBase64(input: string, encoding?: string) {
-  const bytes = decodeBytes(input);
+  const bytes = decodeBase64Bytes(input);
   return encoding === undefined ? bytes : decodeText(bytes, encoding);
 }

@@ -43,6 +43,20 @@ describe('MIME word validation', () => {
 });
 
 describe('MIME word recovery', () => {
+  it('distinguishes literal underscores from escaped bytes in Q words', () => {
+    const word = '=?utf-8?Q?_=5F=3D=0D=0A_?=';
+    expect(isMimeWord(word)).toBe(true);
+    expect(decodeMimeWord(word)).toBe(' _=\r\n ');
+  });
+
+  it('only joins adjacent decoded words at whitespace boundaries', () => {
+    const q = '=?UTF-8?Q?one?=';
+    const b = '=?utf-8?B?dHdv?=';
+    expect(
+      decodeMimeWords(`  prefix${q} \t${q}\r\n ${b}  ${q}. \t ${b}  `)
+    ).toBe(`prefix${q} onetwo ${q}. two`);
+  });
+
   it.each([
     '=?x-unknown?Q?hello?=',
     '=?x-unknown?B?YQ==?=',

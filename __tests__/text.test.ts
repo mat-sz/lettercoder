@@ -60,9 +60,34 @@ describe('charset fallback', () => {
   });
 });
 
-describe('charset support cache', () => {
+describe('charset decoder cache', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('reuses decoders across Q and B words with the same charset', () => {
+    const q = '=?UTF-16LE?Q?A=00?=';
+    expect(decodeMimeWord(q)).toBe('A');
+    const decoder = vi.spyOn(globalThis, 'TextDecoder');
+    expect(decodeMimeWords(q + ' =?utf-16le?B?QgA=?=')).toBe('AB');
+    expect(decoder).not.toHaveBeenCalled();
+  });
+
+  it('keeps strict and replacement modes independent after errors', () => {
+    const invalid = new Uint8Array([0xc3]);
+    expect(decodeText(invalid, 'utf-8')).toBe('�');
+    expect(() => decodeText(invalid, 'utf-8', { fatal: true })).toThrow(
+      TypeError
+    );
+    expect(decodeMimeWord('=?UTF-8?Q?=C3=A9?=')).toBe('é');
+    expect(decodeText(invalid, 'utf-8')).toBe('�');
+  });
+
+  it('caches an unsupported charset without storing its fallback', () => {
+    const word = '=?x-unknown-cache?Q?=C3=A9?=';
+    expect(decodeMimeWord(word, { fallbackEncoding: 'utf-8' })).toBe('é');
+    expect(decodeMimeWord(word)).toBe(word);
+    expect(decodeMimeWord(word, { fallbackEncoding: 'iso-8859-1' })).toBe('Ã©');
   });
 
   it('evicts old labels while caching repeated unknown charsets', () => {

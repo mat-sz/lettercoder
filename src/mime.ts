@@ -1,6 +1,6 @@
-import { decodeBase64 } from './base64.js';
-import { decodeQAndQP } from './qp.js';
-import { decodeText } from './text.js';
+import { decodeBase64Bytes } from './base64.js';
+import { decodeQBytes } from './qp.js';
+import { getTextDecoder } from './text.js';
 
 export interface MimeWordOptions {
   /** Try this charset for unsupported labels. By default the word is preserved. */
@@ -13,7 +13,28 @@ const MIME_WORD = /^=\?([^?]+)\?([bq])\?([^?]+)\?=$/i;
 const CHARSET =
   /^([a-z0-9!#$%&'+^_`{|}~-]+)(?:\*[a-z]{1,8}(?:-[a-z0-9]{1,8})*)?$/i;
 
-function parseMimeWord(input: string, options?: MimeWordOptions) {
+// Keep MIME payload restrictions here. Body decoders accept more permissive input.
+const B_ENCODING = {
+  accepts: (value: string) =>
+    value.length % 4 === 0 && /^[a-zA-Z0-9+/]+={0,2}$/.test(value),
+  decodeBytes: decodeBase64Bytes,
+};
+const Q_ENCODING = {
+  accepts: (value: string) =>
+    /^[!-~]+$/.test(value) && !/=(?![0-9a-f]{2})/i.test(value),
+  decodeBytes: decodeQBytes,
+};
+
+interface ParsedMimeWord {
+  charset: string;
+  value: string;
+  decodeBytes: (value: string) => Uint8Array;
+}
+
+function parseMimeWord(
+  input: string,
+  options?: MimeWordOptions
+): ParsedMimeWord | undefined {
   if (input.length > 75 && !options?.allowOverlongWords) {
     return;
   }
@@ -29,18 +50,15 @@ function parseMimeWord(input: string, options?: MimeWordOptions) {
     return;
   }
 
-  const isBase64 = type.toLowerCase() === 'b';
-  if (isBase64) {
-    if (value.length % 4 !== 0 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(value)) {
-      return;
-    }
-  } else if (!/^[!-~]+$/.test(value) || /=(?![0-9a-f]{2})/i.test(value)) {
+  const encoding = type === 'B' || type === 'b' ? B_ENCODING : Q_ENCODING;
+  if (!encoding.accepts(value)) {
     return;
   }
 
-  return { charset, isBase64, value };
+  return { charset, value, decodeBytes: encoding.decodeBytes };
 }
 
+/** Check MIME syntax without requiring runtime support for the charset. */
 export function isMimeWord(input: string): boolean {
   return parseMimeWord(input) !== undefined;
 }
@@ -55,13 +73,13 @@ function tryDecodeMimeWord(
   }
 
   try {
-    const bytes = word.isBase64
-      ? decodeBase64(word.value)
-      : decodeQAndQP(word.value, undefined, true);
-    return decodeText(bytes, word.charset, {
+    const decoder = getTextDecoder(word.charset, {
       fallbackEncoding: options?.fallbackEncoding,
       fatal: true,
     });
+    if (!decoder) return;
+
+    return decoder.decode(word.decodeBytes(word.value));
   } catch {
     return undefined;
   }
@@ -78,16 +96,19 @@ export function decodeMimeWords(
   input: string,
   options?: MimeWordOptions
 ): string {
-  const normalized = input.replace(/\s+/g, ' ');
-  if (!normalized.includes('=?')) {
-    return normalized.trim();
+  if (!input.includes('=?')) {
+    return input.replace(/\s+/g, ' ').trim();
   }
-  const atoms = normalized.split(' ');
+
+  const atoms = /\S+/g;
   let output = '';
   let wasMimeWord = false;
-
-  for (const atom of atoms) {
-    const decoded = tryDecodeMimeWord(atom, options);
+  let match;
+  while ((match = atoms.exec(input))) {
+    const atom = match[0];
+    const decoded = atom.startsWith('=?')
+      ? tryDecodeMimeWord(atom, options)
+      : undefined;
     if (output !== '' && (!wasMimeWord || decoded === undefined)) {
       output += ' ';
     }

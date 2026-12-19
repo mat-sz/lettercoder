@@ -14,26 +14,29 @@ function hexDigit(code: number): number {
   return -1;
 }
 
-export function decodeQAndQP(
-  input: string,
-  encoding?: undefined,
-  isQ?: boolean
-): Uint8Array;
-export function decodeQAndQP(
-  input: string,
-  encoding: string,
-  isQ?: boolean
-): string;
-export function decodeQAndQP(
-  input: string,
-  encoding?: string | undefined,
-  isQ?: boolean
-): string | Uint8Array;
-export function decodeQAndQP(
-  input: string,
-  encoding?: string,
-  isQ = false
-): string | Uint8Array {
+function hexByte(input: string, offset: number): number {
+  const high = hexDigit(input.charCodeAt(offset));
+  const low = hexDigit(input.charCodeAt(offset + 1));
+  return high === -1 || low === -1 ? -1 : (high << 4) | low;
+}
+
+/** Decode a validated RFC 2047 Q payload. Only literal underscores mean spaces. */
+export function decodeQBytes(input: string): Uint8Array {
+  const bytes = new Uint8Array(input.length);
+  let written = 0;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === CHAR_EQUALS) {
+      bytes[written++] = hexByte(input, i + 1);
+      i += 2;
+    } else {
+      bytes[written++] = code === CHAR_UNDERSCORE ? CHAR_SPACE : code;
+    }
+  }
+  return written === bytes.length ? bytes : bytes.subarray(0, written);
+}
+
+function decodeQuotedPrintableBytes(input: string): Uint8Array {
   const bytes = new Uint8Array(input.length);
   let written = 0;
   let contentEnd = 0;
@@ -61,25 +64,19 @@ export function decodeQAndQP(
     } else {
       pendingEquals = code === CHAR_EQUALS;
       if (pendingEquals) {
-        const high = hexDigit(input.charCodeAt(i + 1));
-        const low = hexDigit(input.charCodeAt(i + 2));
-        if (high !== -1 && low !== -1) {
-          code = (high << 4) | low;
+        const byte = hexByte(input, i + 1);
+        if (byte !== -1) {
+          code = byte;
           pendingEquals = false;
           i += 2;
         }
-      } else if (isQ && code === CHAR_UNDERSCORE) {
-        code = CHAR_SPACE;
       }
       bytes[written++] = code;
     }
     contentEnd = written;
   }
 
-  if (encoding !== undefined) {
-    return decodeText(bytes.subarray(0, contentEnd), encoding);
-  }
-  return contentEnd === bytes.length ? bytes : bytes.slice(0, contentEnd);
+  return contentEnd === bytes.length ? bytes : bytes.subarray(0, contentEnd);
 }
 
 /**
@@ -98,5 +95,10 @@ export function decodeQuotedPrintable(
   encoding?: string | undefined
 ): string | Uint8Array;
 export function decodeQuotedPrintable(input: string, encoding?: string) {
-  return decodeQAndQP(input, encoding, false);
+  const bytes = decodeQuotedPrintableBytes(input);
+  if (encoding !== undefined) {
+    return decodeText(bytes, encoding);
+  }
+  // A small byte result should not retain the entire input-sized buffer.
+  return bytes.length === bytes.buffer.byteLength ? bytes : bytes.slice();
 }
