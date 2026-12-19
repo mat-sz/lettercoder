@@ -4,6 +4,27 @@ export type DecodedBytes = ReturnType<typeof Uint8Array.of>;
 
 export type LettercoderInput = string | Uint8Array;
 
+type Transfer = (this: ArrayBuffer, length: number) => ArrayBuffer;
+const transfer = (ArrayBuffer.prototype as { transfer?: Transfer }).transfer;
+
+/**
+ * Return the first length bytes of a buffer this library allocated, in a
+ * tightly sized buffer. Where supported, transferring releases the larger
+ * buffer at once instead of keeping both alive until garbage collection.
+ * The original view must not be used afterwards.
+ */
+export function shrink(bytes: DecodedBytes, length: number): DecodedBytes {
+  if (length === bytes.length) return bytes;
+  const buffer = bytes.buffer;
+  if (
+    typeof transfer === 'function' &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === buffer.byteLength
+  )
+    return new Uint8Array(transfer.call(buffer, length));
+  return bytes.slice(0, length);
+}
+
 export function codeAt(input: LettercoderInput, index: number): number {
   return typeof input === 'string' ? input.charCodeAt(index) : input[index];
 }

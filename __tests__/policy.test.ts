@@ -222,14 +222,14 @@ describe('charset and header policy', () => {
     ).toBe('ok ' + word + ' end');
     expect(() => decodeMimeWord(word, strict)).toThrow(SyntaxError);
     expect(() =>
-      decodeMimeWords(word, { ...strict, allowUnsafeControls: true })
+      decodeMimeWords(word, { ...strict, unsafeControls: 'allow' })
     ).toThrow(SyntaxError);
   });
 
   it('blocks line breaks split across words and checks raw text in strict mode', () => {
     const input = '=?ascii?Q?=0D?= =?utf-8?B?Cg==?=';
     expect(decodeMimeWords(input)).toBe(input);
-    expect(decodeMimeWords(input, { allowUnsafeControls: true })).toBe('\r\n');
+    expect(decodeMimeWords(input, { unsafeControls: 'allow' })).toBe('\r\n');
     expect(() => decodeMimeWords('plain\r\nBcc: other', strict)).toThrow(
       SyntaxError
     );
@@ -242,7 +242,7 @@ describe('charset and header policy', () => {
   });
 
   it('can reject unsafe plain header text while recovering malformed words', () => {
-    const options = { rejectUnsafeControls: true };
+    const options = { unsafeControls: 'preserve' } as const;
     expect(decodeMimeWords('=?unknown?Q?bad?= okay', options)).toBe(
       '=?unknown?Q?bad?= okay'
     );
@@ -336,8 +336,6 @@ describe('JavaScript option validation', () => {
     'rejects invalid flags %j before decoding',
     value => {
       for (const name of [
-        'rejectUnsafeControls',
-        'allowUnsafeControls',
         'rejectBidiControls',
         'allowOverlongWords',
         'unsafeControls',

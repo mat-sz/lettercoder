@@ -6,7 +6,12 @@ import {
   type BodyDecodeOptions,
 } from './policy.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
-import { codeAt, type DecodedBytes, type LettercoderInput } from './input.js';
+import {
+  codeAt,
+  shrink,
+  type DecodedBytes,
+  type LettercoderInput,
+} from './input.js';
 
 const CHAR_SPACE = 0x20;
 const CHAR_TAB = 0x09;
@@ -27,7 +32,7 @@ export function decodeQBytes(input: string): DecodedBytes {
   const bytes = new Uint8Array(input.length);
   let written = 0;
   for (let i = 0; i < input.length; i++) {
-    const code = codeAt(input, i);
+    const code = input.charCodeAt(i);
     if (code === CHAR_EQUALS) {
       bytes[written++] =
         (HEX_DIGITS[input.charCodeAt(i + 1)] << 4) |
@@ -136,7 +141,7 @@ class PendingOutput {
       return new Uint8Array(0);
     }
     this.tail = this.length ? bytes.slice(ready, written) : undefined;
-    return ready === bytes.length ? bytes : bytes.slice(0, ready);
+    return shrink(bytes, ready);
   }
 }
 
@@ -187,8 +192,7 @@ class QuotedPrintableState {
       measure ? undefined : this.line
     );
     if (final) {
-      if (ready === bytes.length) return bytes;
-      return compact ? bytes.slice(0, ready) : bytes.subarray(0, ready);
+      return compact ? shrink(bytes, ready) : bytes.subarray(0, ready);
     }
     this.emitted += ready;
     this.cr = cr;

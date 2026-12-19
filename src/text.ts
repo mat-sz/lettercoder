@@ -10,7 +10,9 @@ import {
   type DecodeMode,
 } from './policy.js';
 
-const MAX_CACHED_ENCODINGS = 128;
+// Valid labels normalize to a fixed set of about 230 WHATWG names, so this
+// cap is only a backstop. Labels past it still share cached decoders.
+const MAX_CACHED_LABELS = 512;
 const MAX_UNSUPPORTED_LABELS = 256;
 const MAX_CACHED_LABEL_LENGTH = 64;
 
@@ -54,14 +56,17 @@ function utf16Decoder(fatal: boolean): Decoder {
 }
 
 // Each decode() is non-streaming. Never share a decoder between error modes.
+// One entry per encoding, so aliases such as latin1 and iso-8859-1 share it.
 interface Decoders {
-  readonly label: string;
-  strict?: Decoder | null;
-  normal?: Decoder | null;
+  readonly encoding: string;
+  strict?: Decoder;
+  normal?: Decoder;
 }
 
-const utf8: Decoders = { label: 'utf-8' };
-const decoders = new Map<string, Decoders>();
+const utf8: Decoders = { encoding: 'utf-8' };
+const encodings = new Map<string, Decoders>([['utf-8', utf8]]);
+// Normalized label to its encoding's entry.
+const labels = new Map<string, Decoders>([['utf-8', utf8]]);
 // Misses have their own budget so random charset names cannot evict decoders.
 const unsupported = new Set<string>();
 const missSlots: string[] = [];
@@ -99,42 +104,39 @@ function createDecoder(label: string, fatal: boolean): Decoder | null {
 function cachedDecoder(label: string, fatal: boolean): Decoder | null {
   const mode = fatal ? 'strict' : 'normal';
   let key = label === 'UTF-8' ? 'utf-8' : label;
-  let entry = key === 'utf-8' ? utf8 : decoders.get(key);
+  let entry = labels.get(key);
   if (entry === undefined) {
     if (unsupported.has(key)) return null;
     if (key.length > MAX_CACHED_LABEL_LENGTH) return createDecoder(key, fatal);
     // Detach short labels before both the regex and the cache. Either can
-    // retain a sliced string's entire source message on V8.
+    // retain a sliced string's entire source message on V8. yarn bench
+    // reports the heap retained by decoded subjects.
     key = key.split('').join('');
     if (!/^[\x20-\x7e]*$/.test(key)) return createDecoder(key, fatal);
-    const normalized = key.trim().toLowerCase();
-    if (normalized !== key) {
-      key = normalized;
-      entry = key === 'utf-8' ? utf8 : decoders.get(key);
-      if (unsupported.has(key)) return null;
+    key = key.trim().toLowerCase();
+    entry = labels.get(key);
+  }
+  if (entry === undefined) {
+    if (unsupported.has(key)) return null;
+    const decoder = createDecoder(key, fatal);
+    if (!decoder) {
+      rememberUnsupported(key);
+      return null;
     }
+    // A new alias of a known encoding reuses its decoders.
+    entry = encodings.get(decoder.encoding);
+    if (entry === undefined) {
+      entry = { encoding: decoder.encoding };
+      encodings.set(decoder.encoding, entry);
+    }
+    if (labels.size < MAX_CACHED_LABELS) labels.set(key, entry);
+    if (entry[mode] === undefined) entry[mode] = decoder;
   }
-
-  if (entry) {
-    // A hit can still require the other error mode. Use the cache's copy
-    // even when the caller supplied a slice of a different message.
-    if (entry[mode] === undefined)
-      entry[mode] = createDecoder(entry.label, fatal);
-    return entry[mode];
-  }
-
-  const decoder = createDecoder(key, fatal);
-  if (!decoder) {
-    rememberUnsupported(key);
-    return null;
-  }
-  // UTF-8 always has a dedicated slot.
-  if (decoders.size >= MAX_CACHED_ENCODINGS - 1) {
-    const [oldest] = decoders.keys();
-    decoders.delete(oldest);
-  }
-  decoders.set(key, { label: key, [mode]: decoder });
-  return decoder;
+  // A hit can still require the other error mode. Every encoding name is
+  // also a valid label, and the platform returns a fresh string for it.
+  if (entry[mode] === undefined)
+    entry[mode] = createDecoder(entry.encoding, fatal)!;
+  return entry[mode];
 }
 
 export interface TextDecodeOptions extends DecodeOptions {

@@ -10,6 +10,7 @@ import {
 import {
   checkInput,
   codeAt,
+  shrink,
   type DecodedBytes,
   type LettercoderInput,
 } from './input.js';
@@ -234,8 +235,7 @@ function nativeBase64(
   // A full destination may leave a suffix unvalidated. Reparse partial
   // reads to preserve limit vs. syntax error precedence.
   if (read !== raw.length) return;
-  if (written === maximum) return output;
-  return compact ? output.slice(0, written) : output.subarray(0, written);
+  return compact ? shrink(output, written) : output.subarray(0, written);
 }
 
 export function decodeBase64Bytes(

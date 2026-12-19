@@ -67,7 +67,7 @@ describe('letterparser', () => {
   it('distinguishes zero bytes from literal =00 in Q words and text', () => {
     expect(
       decodeMimeWords('=?utf-8?Q?A=00B=3D00?= and =00', {
-        allowUnsafeControls: true,
+        unsafeControls: 'allow',
       })
     ).toBe('A\0B=00 and =00');
     expect(decodeQuotedPrintable('A=00B=3D00', 'utf-8')).toBe('A\0B=00');

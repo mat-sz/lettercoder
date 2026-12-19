@@ -154,7 +154,7 @@ decodeMimeWords(word, { mode: 'strict' }); // throws SyntaxError
 decodeMimeWords('plain\r\nBcc: other'); // throws SyntaxError
 ```
 
-The legacy options `allowUnsafeControls` and `rejectUnsafeControls` are deprecated. Replace `allowUnsafeControls: true` with `unsafeControls: 'allow'`. The legacy `rejectUnsafeControls: false` still permits plain controls while preserving unsafe encoded words. Combining either legacy flag with `unsafeControls` throws `TypeError`. `isMimeWord` checks syntax alone.
+The former options `allowUnsafeControls` and `rejectUnsafeControls` have been removed, and passing either throws `TypeError`. Replace `allowUnsafeControls: true` with `unsafeControls: 'allow'`. The old `rejectUnsafeControls: false` mode, which returned raw controls from plain text while keeping unsafe words encoded, has no replacement: use `'allow'` for inspection or `'preserve'` for display. `isMimeWord` checks syntax alone.
 
 Strict mode requires MIME whitespace or a structured-header delimiter around encoded words and CRLF for folds between them. Permissive mode also accepts Unicode whitespace and quotes as word boundaries and LF-only folds.
 

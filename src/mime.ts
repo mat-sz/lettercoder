@@ -22,10 +22,6 @@ import { invisibleIndex } from './invisible.js';
 export interface MimeWordOptions extends DecodeOptions {
   /** Preserve unsafe words (default), reject all controls, or allow inspection. */
   unsafeControls?: 'preserve' | 'reject' | 'allow';
-  /** @deprecated Use unsafeControls instead. */
-  allowUnsafeControls?: boolean;
-  /** @deprecated Use unsafeControls instead. */
-  rejectUnsafeControls?: boolean;
   /** Reject Unicode bidi controls in the complete result. Defaults to true. */
   rejectBidiControls?: boolean;
   /**
@@ -93,6 +89,7 @@ interface ParsedMimeWord {
 
 // Prefixing before slicing makes V8 flatten a new string instead of
 // retaining the whole source email in the result or in RegExp match state.
+// yarn bench reports the heap retained by decoded subjects.
 function copyText(value: string): string {
   return (' ' + value).slice(1);
 }
@@ -147,39 +144,24 @@ function unsafeIndex(text: string) {
   return -1;
 }
 
-// Only legacy callers can inspect raw controls while preserving unsafe words.
-function legacyControls(options?: MimeWordOptions) {
-  const allow = booleanOption(
-    'allowUnsafeControls',
-    own(options, 'allowUnsafeControls')
-  );
-  const reject = booleanOption(
-    'rejectUnsafeControls',
-    own(options, 'rejectUnsafeControls')
-  );
-  if (allow === undefined && reject === undefined) return;
-  if (allow) return reject ? 'reject' : 'allow';
-  return reject === false ? 'allowPlain' : 'preserve';
-}
+const REMOVED_OPTIONS = ['allowUnsafeControls', 'rejectUnsafeControls'];
 
 function controlPolicy(strict: boolean, options?: MimeWordOptions) {
+  // Fail loudly rather than silently ignore a removed safety option.
+  for (const name of REMOVED_OPTIONS)
+    if (own(options as Record<string, unknown> | undefined, name) !== undefined)
+      throw new TypeError(`${name} was removed. Use unsafeControls instead.`);
   const controls = own(options, 'unsafeControls');
-  const legacy = legacyControls(options);
-  if (controls !== undefined) {
-    if (
-      controls !== 'preserve' &&
-      controls !== 'reject' &&
-      controls !== 'allow'
-    )
-      throw new TypeError(
-        'Expected unsafeControls to be preserve, reject or allow'
-      );
-    if (legacy !== undefined)
-      throw new TypeError(
-        'Cannot combine unsafeControls with legacy control options'
-      );
-  }
-  return strict ? 'reject' : (controls ?? legacy ?? 'preserve');
+  if (
+    controls !== undefined &&
+    controls !== 'preserve' &&
+    controls !== 'reject' &&
+    controls !== 'allow'
+  )
+    throw new TypeError(
+      'Expected unsafeControls to be preserve, reject or allow'
+    );
+  return strict ? 'reject' : (controls ?? 'preserve');
 }
 
 function callbackOption<K extends 'onBidiControl' | 'onInvisibleCharacter'>(
@@ -322,7 +304,7 @@ function tryDecodeMimeWord(
 }
 
 function finishHeader(text: string, policy: HeaderPolicy) {
-  if (policy.controls === 'reject' || policy.controls === 'preserve') {
+  if (policy.controls !== 'allow') {
     const index = unsafeIndex(text);
     if (index >= 0)
       throw new DecodeSyntaxError('HEADER_CONTROL', index, 'output');

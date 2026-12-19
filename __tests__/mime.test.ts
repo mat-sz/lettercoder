@@ -3,14 +3,15 @@ import {
   decodeMimeWords,
   isMimeWord,
   UNTRUSTED_HEADER_OPTIONS,
+  type MimeWordOptions,
 } from '../src/index.js';
 
 const unlimited = { maxHeaderLength: Infinity, maxMimeWords: Infinity };
 
 function expectPreservedWord(input: string) {
-  expect(decodeMimeWord(input, { allowUnsafeControls: true })).toBe(input);
+  expect(decodeMimeWord(input, { unsafeControls: 'allow' })).toBe(input);
   const header = `=?utf-8?Q?one?=  ${input}\t=?utf-8?B?dHdv?= =?utf-8?Q?!?=`;
-  expect(decodeMimeWords(header, { allowUnsafeControls: true })).toBe(
+  expect(decodeMimeWords(header, { unsafeControls: 'allow' })).toBe(
     `one  ${input}\ttwo!`
   );
 }
@@ -77,7 +78,7 @@ describe('MIME header whitespace', () => {
   it.each(['  hello\r\n\tworld  ', 'a  b\tc', ' \t ', ''])(
     'preserves plain header %j',
     input =>
-      expect(decodeMimeWords(input, { allowUnsafeControls: true })).toBe(input)
+      expect(decodeMimeWords(input, { unsafeControls: 'allow' })).toBe(input)
   );
 
   it.each([
@@ -94,7 +95,7 @@ describe('MIME header whitespace', () => {
   ])(
     'preserves all but inter-word linear whitespace in %j',
     (input, expected) => {
-      expect(decodeMimeWords(input, { allowUnsafeControls: true })).toBe(
+      expect(decodeMimeWords(input, { unsafeControls: 'allow' })).toBe(
         expected
       );
     }
@@ -105,9 +106,7 @@ describe('MIME word recovery', () => {
   it('distinguishes literal underscores from escaped bytes in Q words', () => {
     const word = '=?utf-8?Q?_=5F=3D=0D=0A_?=';
     expect(isMimeWord(word)).toBe(true);
-    expect(decodeMimeWord(word, { allowUnsafeControls: true })).toBe(
-      ' _=\r\n '
-    );
+    expect(decodeMimeWord(word, { unsafeControls: 'allow' })).toBe(' _=\r\n ');
   });
 
   it('only joins adjacent decoded words at whitespace boundaries', () => {
@@ -133,7 +132,7 @@ describe('MIME word recovery', () => {
     const valid = '=?utf-8?Q?caf?=\r\n\t=?utf-8?B?w6k=?=';
     expect(
       decodeMimeWords(`${failures}\r\n ${valid}  ${failures}`, {
-        allowUnsafeControls: true,
+        unsafeControls: 'allow',
       })
     ).toBe(`${failures}\r\n café  ${failures}`);
   });
@@ -142,7 +141,7 @@ describe('MIME word recovery', () => {
     const pair = '=?utf-8?Q?A=00?=\r\n =?utf-8?B?Qg==?=';
     expect(
       decodeMimeWords(Array(2048).fill(pair).join('\r\n '), {
-        allowUnsafeControls: true,
+        unsafeControls: 'allow',
         ...unlimited,
       })
     ).toBe('A\0B'.repeat(2048));
@@ -172,7 +171,7 @@ it('scans long folds and preserves separators with invalid endings', () => {
   ]) {
     expect(
       decodeMimeWords(word + gap + word, {
-        allowUnsafeControls: true,
+        unsafeControls: 'allow',
         ...unlimited,
       })
     ).toBe('A' + gap + 'A');
@@ -257,7 +256,7 @@ describe('safe header defaults', () => {
     const header = 'Hello\r\nBcc: victim@example.com';
     expect(() => decodeMimeWords(header)).toThrow(/Unsafe control/);
     expect(() => decodeMimeWord(header)).toThrow(/Unsafe control/);
-    expect(decodeMimeWords(header, { allowUnsafeControls: true })).toBe(header);
+    expect(decodeMimeWords(header, { unsafeControls: 'allow' })).toBe(header);
   });
 
   it('rejects bidi controls in plain and decoded text', () => {
@@ -296,14 +295,16 @@ describe('header control policies', () => {
         expect(() => decode('\u202e', { unsafeControls: 'allow' })).toThrow(
           SyntaxError
         );
-        expect(decode(unsafe, { rejectUnsafeControls: false })).toBe(unsafe);
-        expect(decode('\n', { rejectUnsafeControls: false })).toBe('\n');
-        expect(() =>
-          decode(unsafe, {
-            unsafeControls: 'allow',
-            rejectUnsafeControls: true,
-          })
-        ).toThrow(TypeError);
+        for (const removed of [
+          { allowUnsafeControls: true },
+          { allowUnsafeControls: false },
+          { rejectUnsafeControls: false },
+          { unsafeControls: 'allow', rejectUnsafeControls: true },
+        ]) {
+          expect(() => decode(unsafe, removed as MimeWordOptions)).toThrow(
+            /was removed\. Use unsafeControls instead/
+          );
+        }
       }
     );
 

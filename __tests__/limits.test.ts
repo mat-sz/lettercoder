@@ -9,6 +9,49 @@ import {
 } from '../src/index.js';
 
 const encode = (input: string) => new TextEncoder().encode(input);
+
+describe('tight output buffers', () => {
+  // A wrapped body whose decoded size is under the limit, but whose length
+  // suggests more, takes the bounded native path.
+  const maximum = 4096;
+  const body = new Uint8Array(maximum - 16).fill(97);
+  const wrapped = btoa(String.fromCharCode(...body))
+    .replace(/.{76}/g, '$&\r\n')
+    .replace(/(\r\n)?$/, '\r\n'.repeat(64));
+
+  async function decodeWith(
+    load: () => Promise<typeof import('../src/index.js')>
+  ) {
+    const lib = await load();
+    return [
+      lib.decodeBase64(wrapped, { maxDecodedBytes: maximum }),
+      lib.decodeQuotedPrintable('a=\r\n'.repeat(64)),
+    ];
+  }
+
+  it('returns buffers sized to the decoded bytes', async () => {
+    const [base64, qp] = await decodeWith(() => import('../src/index.js'));
+    expect(base64).toEqual(body);
+    expect(base64.buffer.byteLength).toBe(body.length);
+    expect(qp.buffer.byteLength).toBe(64);
+  });
+
+  it('copies instead when ArrayBuffer transfer is unavailable', async () => {
+    const prototype = ArrayBuffer.prototype as { transfer?: unknown };
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, 'transfer');
+    delete prototype.transfer;
+    vi.resetModules();
+    try {
+      const [base64, qp] = await decodeWith(() => import('../src/index.js'));
+      expect(base64).toEqual(body);
+      expect(base64.buffer.byteLength).toBe(body.length);
+      expect(qp.buffer.byteLength).toBe(64);
+    } finally {
+      if (descriptor) Object.defineProperty(prototype, 'transfer', descriptor);
+      vi.resetModules();
+    }
+  });
+});
 const zero = { maxDecodedBytes: 0 };
 const one = { maxDecodedBytes: 1 };
 
