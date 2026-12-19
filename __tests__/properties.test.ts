@@ -20,8 +20,8 @@ function outcome(run: () => Uint8Array) {
   try {
     return Array.from(run());
   } catch (error) {
-    if (error instanceof SyntaxError || error instanceof RangeError)
-      return error.name;
+    if (error instanceof SyntaxError) return 'SyntaxError';
+    if (error instanceof RangeError) return error.name;
     throw error;
   }
 }
@@ -152,7 +152,7 @@ function referenceQP(input: string, strict: boolean) {
     const line = soft ? trimmed.slice(0, -1) : trimmed;
     if (
       strict &&
-      (raw.length > 76 ||
+      (trimmed.length > 76 ||
         ending === '\n' ||
         /[^\t -~]|=(?![0-9A-F]{2})/.test(line))
     )

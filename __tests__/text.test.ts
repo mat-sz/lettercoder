@@ -146,9 +146,13 @@ describe('charset decoder cache', () => {
     expect(decodeText(bytes, ' Utf-8 ')).toBe('A');
     expect(decodeMimeWord(word)).toBe('A');
     expect(decoder).not.toHaveBeenCalled();
-    const evicted = '=?unknown-0?Q?A?=';
-    expect(decodeMimeWord(evicted)).toBe(evicted);
-    expect(decoder).toHaveBeenCalledOnce();
+    // At least one label must have been evicted. A cyclic workload just
+    // above capacity must not cause a miss on every subsequent lookup.
+    for (let round = 0; round < 4; round++) {
+      for (let i = 0; i <= 256; i++) decodeMimeWord(`=?unknown-${i}?Q?A?=`);
+    }
+    expect(decoder.mock.calls.length).toBeGreaterThan(0);
+    expect(decoder.mock.calls.length).toBeLessThan(256);
   });
 
   it('does not cache oversized labels', () => {

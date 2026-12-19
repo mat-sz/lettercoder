@@ -6,6 +6,7 @@ import {
   decodeQuotedPrintable,
   decodeMimeWords,
   DecodeLimitError,
+  UNTRUSTED_BODY_OPTIONS,
 } from '../lib/esm/index.js';
 
 const mib = 1024 * 1024;
@@ -35,6 +36,22 @@ for (const [label, chunk] of [
   const body = chunk.repeat(mib);
   measure('Base64 ' + label, () => decodeBase64(body));
 }
+{
+  const attachment = Buffer.alloc(UNTRUSTED_BODY_OPTIONS.maxDecodedBytes, 97);
+  const wrapped = attachment
+    .toString('base64')
+    .match(/.{1,76}/g)
+    .join('\r\n');
+  for (const [label, policy] of [
+    ['strict', { mode: 'strict' }],
+    ['untrusted', UNTRUSTED_BODY_OPTIONS],
+  ]) {
+    assert.deepEqual(decodeBase64(wrapped, policy), new Uint8Array(attachment));
+    measure('Wrapped Base64 at 16 MiB, ' + label, () =>
+      decodeBase64(wrapped, policy)
+    );
+  }
+}
 for (const chunk of ['=41', '=\r\n', 'abc']) {
   const body = chunk.repeat(Math.floor((4 * mib) / 3));
   measure('QP ' + JSON.stringify(chunk), () => decodeQuotedPrintable(body));
@@ -49,7 +66,7 @@ for (const length of [1, 32, 4096]) {
     return { length: total + decoder.end().length };
   });
 }
-for (const distinct of [127, 128, 256]) {
+for (const distinct of [127, 128, 256, 257]) {
   const repeated = Array.from(
     { length: 4096 },
     (_, i) => '=?x-' + (i % distinct) + '?Q?A?='

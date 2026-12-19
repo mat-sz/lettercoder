@@ -112,3 +112,47 @@ export function readLimit(name: LimitName, max?: number): number {
     throw new RangeError(`Expected ${name} to be a nonnegative safe integer`);
   return max;
 }
+
+const syntaxMessages = {
+  BASE64_DIGIT: 'Invalid Base64 body',
+  BASE64_PADDING: 'Invalid Base64 padding',
+  BASE64_TRAILING_DATA: 'Base64 data after padding',
+  BASE64_EMPTY: 'Base64 body contains no digits',
+  QP_LINE_LENGTH: 'Quoted-printable line exceeds 76 characters',
+  QP_LINE_ENDING: 'Invalid quoted-printable line ending',
+  QP_LOWERCASE: 'Lowercase quoted-printable escape',
+  QP_INCOMPLETE: 'Incomplete quoted-printable escape',
+  QP_ESCAPE: 'Invalid quoted-printable escape',
+  QP_LITERAL: 'Invalid quoted-printable literal',
+  INVALID_7BIT: 'Invalid 7bit body',
+  INVALID_8BIT: 'Invalid 8bit body',
+  MIME_WORD: 'Invalid MIME word',
+  MIME_SEPARATOR: 'Invalid MIME word separator',
+  MIME_ASCII_RESET: 'ISO-2022-JP word must end in ASCII mode',
+  HEADER_CONTROL: 'Unsafe control character in header',
+  HEADER_BIDI: 'Bidi control character in header',
+};
+
+const syntaxErrorBrand = Symbol.for('lettercoder.DecodeSyntaxError');
+
+/** Zero-based input position, or output position for final header checks. */
+export class DecodeSyntaxError extends SyntaxError {
+  constructor(
+    public readonly code: keyof typeof syntaxMessages,
+    public readonly offset: number,
+    public readonly source: 'input' | 'output' = 'input'
+  ) {
+    super(syntaxMessages[code]);
+    this.name = 'DecodeSyntaxError';
+    Object.defineProperty(this, syntaxErrorBrand, { value: true });
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    if (this !== DecodeSyntaxError)
+      return Function.prototype[Symbol.hasInstance].call(this, value);
+    return (
+      value instanceof SyntaxError &&
+      Reflect.get(value, syntaxErrorBrand) === true
+    );
+  }
+}

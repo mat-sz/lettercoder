@@ -1,6 +1,7 @@
 import {
   bodyPolicy,
   DecodeLimitError,
+  DecodeSyntaxError,
   type DecodeMode,
   type BodyDecodeOptions,
 } from './policy.js';
@@ -55,32 +56,36 @@ function denselyEscaped(input: LettercoderInput) {
   return escapes >= 64;
 }
 
-function pendingLength(equals: boolean, firstHex: number) {
-  return equals ? 1 : firstHex >= 0 ? 2 : 0;
+// Pending escape state is either absent, a literal '=' or one hex nibble.
+const NONE = -1;
+const EQUALS = -2;
+function pendingLength(escape: number) {
+  return escape === NONE ? 0 : escape === EQUALS ? 1 : 2;
 }
 
-// The strict physical line limit includes all three bytes of an escape and
-// the equals sign of a soft break. CRLF itself consumes no space.
+// RFC 2045 section 6.7 limits the encoded segment before transport padding.
+// Check the position of significant characters only. Whitespace becomes
+// significant if another character follows it before the line ending.
 class PhysicalLine {
-  private length = 0;
+  private start = 0;
 
-  advance(count: number) {
-    this.length += count;
-    if (this.length > 76)
-      throw new SyntaxError('Quoted-printable line exceeds 76 characters');
+  checkPosition(offset: number) {
+    if (offset - this.start >= 76)
+      throw new DecodeSyntaxError('QP_LINE_LENGTH', this.start + 76);
   }
 
-  accept(code: number, afterCR: boolean) {
+  accept(code: number, afterCR: boolean, offset: number) {
     if (afterCR !== (code === CHAR_LF))
-      throw new SyntaxError('Invalid quoted-printable line ending');
-    if (afterCR) this.length = 0;
-    else if (code !== CHAR_CR) this.advance(1);
+      throw new DecodeSyntaxError('QP_LINE_ENDING', offset);
+    if (afterCR) this.start = offset + 1;
+    else if (code !== CHAR_CR && code !== CHAR_SPACE && code !== CHAR_TAB)
+      this.checkPosition(offset);
   }
 }
 
-function hexDigit(code: number, strict: boolean) {
+function hexDigit(code: number, strict: boolean, offset: number) {
   if (strict && code >= 0x61 && code <= 0x66)
-    throw new SyntaxError('Lowercase quoted-printable escape');
+    throw new DecodeSyntaxError('QP_LOWERCASE', offset);
   return HEX_DIGITS[code];
 }
 
@@ -90,50 +95,22 @@ const SOFT_LF = -3;
 
 // Read a complete escape without changing the pending state. Malformed
 // sequences fall back to the same logic used for escapes split across writes.
-function readEscape(a: number, b: number, strict: boolean) {
+function readEscape(a: number, b: number, strict: boolean, offset: number) {
   if (a === CHAR_CR && b === CHAR_LF) return SOFT_CRLF;
   if (a === CHAR_LF) return SOFT_LF;
-  const high = hexDigit(a, strict);
+  const high = hexDigit(a, strict, offset + 1);
   if (!(high >= 0)) return INCOMPLETE;
-  const low = hexDigit(b, strict);
+  const low = hexDigit(b, strict, offset + 2);
   return low >= 0 ? (high << 4) | low : INCOMPLETE;
 }
 
-class QuotedPrintableState {
-  private readonly strict: boolean;
-
-  constructor(
-    mode: DecodeMode,
-    private readonly maximum = Infinity
-  ) {
-    this.strict = mode === 'strict';
-    if (this.strict) this.line = new PhysicalLine();
-  }
-
-  // Retain only undecided input between chunks: a literal '=' or '=H',
-  // trailing transport whitespace and a possible CR before LF.
+// The logical tail may exceed the bytes retained when padding exceeds
+// the remaining budget. If that padding becomes content, the scan fails.
+class PendingOutput {
   private tail?: DecodedBytes;
-  private emitted = 0;
-  private length = 0;
-  private equals = false;
-  private firstHex = -1;
-  private cr = false;
-  private readonly line?: PhysicalLine;
+  length = 0;
 
-  private bufferFor(
-    input: LettercoderInput,
-    final: boolean,
-    remaining: number
-  ) {
-    let validated = false;
-    let capacity = this.length + input.length;
-    if (capacity > remaining || denselyEscaped(input)) {
-      // Measure with the same state machine before allocating. A long run
-      // of undecided padding needs only a count beyond the remaining budget.
-      const size = this.scan(input, final, remaining, countOnly, true);
-      validated = true;
-      capacity = final ? size.ready : Math.min(size.written, remaining);
-    }
+  reserve(capacity: number, remaining: number) {
     let bytes = this.tail;
     if (!bytes || capacity > bytes.length) {
       // Complete small chunks need a single exact-sized allocation. Only
@@ -149,32 +126,10 @@ class QuotedPrintableState {
       if (this.tail) bytes.set(this.tail.subarray(0, this.length));
     }
 
-    return { bytes, validated };
+    return bytes;
   }
 
-  decode(
-    input: LettercoderInput,
-    final: boolean,
-    compact = true
-  ): DecodedBytes {
-    const remaining = this.maximum - this.emitted;
-    const { bytes, validated } = this.bufferFor(input, final, remaining);
-    const { ready, written, cr, equals, firstHex } = this.scan(
-      input,
-      final,
-      remaining,
-      bytes,
-      !validated
-    );
-    if (final) {
-      if (ready === bytes.length) return bytes;
-      return compact ? bytes.slice(0, ready) : bytes.subarray(0, ready);
-    }
-
-    this.emitted += ready;
-    this.cr = cr;
-    this.equals = equals;
-    this.firstHex = firstHex;
+  release(bytes: DecodedBytes, ready: number, written: number) {
     this.length = written - ready;
     if (ready === 0 && this.length && bytes.length <= this.length * 2) {
       this.tail = bytes;
@@ -183,25 +138,82 @@ class QuotedPrintableState {
     this.tail = this.length ? bytes.slice(ready, written) : undefined;
     return ready === bytes.length ? bytes : bytes.slice(0, ready);
   }
+}
+
+class QuotedPrintableState {
+  private readonly strict: boolean;
+  private readonly line?: PhysicalLine;
+  private readonly output = new PendingOutput();
+  private emitted = 0;
+  private escape = NONE;
+  private cr = false;
+
+  constructor(
+    mode: DecodeMode,
+    private readonly maximum = Infinity
+  ) {
+    this.strict = mode === 'strict';
+    if (this.strict) this.line = new PhysicalLine();
+  }
+
+  decode(
+    input: LettercoderInput,
+    final: boolean,
+    offset = 0,
+    compact = true
+  ): DecodedBytes {
+    const remaining = this.maximum - this.emitted;
+    let capacity = this.output.length + input.length;
+    const measure = capacity > remaining || denselyEscaped(input);
+    if (measure) {
+      // Only the first pass advances physical line state.
+      const size = this.scan(
+        input,
+        final,
+        offset,
+        remaining,
+        countOnly,
+        this.line
+      );
+      capacity = final ? size.ready : Math.min(size.written, remaining);
+    }
+    const bytes = this.output.reserve(capacity, remaining);
+    const { ready, written, cr, escape } = this.scan(
+      input,
+      final,
+      offset,
+      remaining,
+      bytes,
+      measure ? undefined : this.line
+    );
+    if (final) {
+      if (ready === bytes.length) return bytes;
+      return compact ? bytes.slice(0, ready) : bytes.subarray(0, ready);
+    }
+    this.emitted += ready;
+    this.cr = cr;
+    this.escape = escape;
+    return this.output.release(bytes, ready, written);
+  }
 
   private scan(
     input: LettercoderInput,
     final: boolean,
+    offset: number,
     remaining: number,
     bytes: Uint8Array,
-    validate: boolean
+    line?: PhysicalLine
   ) {
-    let { equals, firstHex, cr } = this;
-    let written = this.length;
-    let contentEnd = pendingLength(equals, firstHex);
-    const line = validate ? this.line : undefined;
+    let { escape, cr } = this;
+    let written = this.output.length;
+    let contentEnd = pendingLength(escape);
 
     for (let i = 0; i < input.length; i++) {
       // A pending "=" or "=H" can still collapse into a single byte or
       // disappear at a soft break. Charge only irrevocable content.
       if (
         contentEnd > remaining &&
-        contentEnd - pendingLength(equals, firstHex) > remaining
+        contentEnd - pendingLength(escape) > remaining
       )
         throw new DecodeLimitError(this.maximum);
       const code = codeAt(input, i);
@@ -209,13 +221,43 @@ class QuotedPrintableState {
         throw new RangeError(
           'Quoted-printable input must contain only byte values'
         );
-      line?.accept(code, cr);
-      if (this.strict && firstHex >= 0 && !(HEX_DIGITS[code] >= 0))
-        throw new SyntaxError('Incomplete quoted-printable escape');
+      line?.accept(code, cr, offset + i);
+
+      // Consume complete escapes and ordinary printable bytes directly.
+      // Incomplete escapes use the same path as ones split across writes.
+      if (!cr && escape === NONE && code > CHAR_SPACE && code <= 126) {
+        if (code !== CHAR_EQUALS) {
+          if (written < bytes.length) bytes[written] = code;
+          contentEnd = ++written;
+          continue;
+        }
+        if (i + 2 < input.length) {
+          const value = readEscape(
+            codeAt(input, i + 1),
+            codeAt(input, i + 2),
+            this.strict,
+            offset + i
+          );
+          if (value !== INCOMPLETE) {
+            i += value === SOFT_LF ? 1 : 2;
+            if (value >= 0) {
+              line?.checkPosition(offset + i);
+              if (written < bytes.length) bytes[written] = value;
+              written++;
+            } else {
+              line?.accept(CHAR_LF, value === SOFT_CRLF, offset + i);
+            }
+            contentEnd = written;
+            continue;
+          }
+        }
+      }
+      if (this.strict && escape >= 0 && !(HEX_DIGITS[code] >= 0))
+        throw new DecodeSyntaxError('QP_INCOMPLETE', offset + i);
 
       if (code === CHAR_LF) {
         written = contentEnd;
-        if (equals) {
+        if (escape === EQUALS) {
           written--; // A literal '=', never an encoded '=3D', marks a soft break.
         } else {
           if (cr) {
@@ -225,18 +267,17 @@ class QuotedPrintableState {
           if (written < bytes.length) bytes[written] = CHAR_LF;
           written++;
         }
-        cr = equals = false;
-        firstHex = -1;
+        cr = false;
+        escape = NONE;
         contentEnd = written;
         continue;
       }
 
       if (cr) {
-        if (this.strict && equals) throw new SyntaxError('Invalid soft break');
         // A standalone CR is literal content, including preceding whitespace.
         contentEnd = written;
-        equals = cr = false;
-        firstHex = -1;
+        cr = false;
+        escape = NONE;
       }
       if (code === CHAR_CR) {
         if (written < bytes.length) bytes[written] = code;
@@ -245,52 +286,33 @@ class QuotedPrintableState {
         continue;
       }
 
-      if (firstHex >= 0) {
-        const low = hexDigit(code, this.strict);
+      if (escape >= 0) {
+        const low = hexDigit(code, this.strict, offset + i);
         if (low >= 0) {
           if (written - 2 < bytes.length)
-            bytes[written - 2] = (firstHex << 4) | low;
-          firstHex = -1;
+            bytes[written - 2] = (escape << 4) | low;
+          escape = NONE;
           contentEnd = --written;
           continue;
         }
-        firstHex = -1;
+        escape = NONE;
       }
       if (code === CHAR_SPACE || code === CHAR_TAB) {
+        // A longer run can only be padding on a valid strict line.
+        if (this.strict && written - contentEnd >= 76) continue;
         if (written < bytes.length) bytes[written] = code;
         written++;
         continue;
       }
-      // Complete escapes and soft breaks within one chunk need no pending
-      // state or intermediate stores. Partial and malformed ones fall through.
-      if (code === CHAR_EQUALS && !equals && i + 2 < input.length) {
-        const value = readEscape(
-          codeAt(input, i + 1),
-          codeAt(input, i + 2),
-          this.strict
-        );
-        if (value !== INCOMPLETE) {
-          if (value >= 0) {
-            line?.advance(2);
-            if (written < bytes.length) bytes[written] = value;
-            written++;
-          } else {
-            line?.accept(CHAR_LF, value === SOFT_CRLF);
-          }
-          contentEnd = written;
-          i += value === SOFT_LF ? 1 : 2;
-          continue;
-        }
-      }
       if (this.strict && (code < 32 || code > 126))
-        throw new SyntaxError('Invalid quoted-printable literal');
-      if (equals) {
+        throw new DecodeSyntaxError('QP_LITERAL', offset + i);
+      if (escape === EQUALS) {
         if (written === contentEnd && HEX_DIGITS[code] >= 0)
-          firstHex = hexDigit(code, this.strict);
+          escape = hexDigit(code, this.strict, offset + i);
         else if (this.strict)
-          throw new SyntaxError('Invalid quoted-printable escape');
-      }
-      equals = code === CHAR_EQUALS;
+          throw new DecodeSyntaxError('QP_ESCAPE', offset + i);
+        else escape = code === CHAR_EQUALS ? EQUALS : NONE;
+      } else if (code === CHAR_EQUALS) escape = EQUALS;
       if (written < bytes.length) bytes[written] = code;
       written++;
       contentEnd = written;
@@ -300,13 +322,13 @@ class QuotedPrintableState {
       ? cr
         ? written
         : contentEnd
-      : contentEnd - pendingLength(equals, firstHex);
+      : contentEnd - pendingLength(escape);
     if (ready > remaining) throw new DecodeLimitError(this.maximum);
     if (final && this.strict && cr)
-      throw new SyntaxError('Invalid quoted-printable line ending');
-    if (final && this.strict && (equals || firstHex >= 0))
-      throw new SyntaxError('Incomplete quoted-printable escape');
-    return { ready, written, cr, equals, firstHex };
+      throw new DecodeSyntaxError('QP_LINE_ENDING', offset + input.length);
+    if (final && this.strict && escape !== NONE)
+      throw new DecodeSyntaxError('QP_INCOMPLETE', offset + input.length);
+    return { ready, written, cr, escape };
   }
 }
 
@@ -316,7 +338,12 @@ export function decodeQuotedPrintableBytes(
   maximum = Infinity,
   compact = true
 ): DecodedBytes {
-  return new QuotedPrintableState(mode, maximum).decode(input, true, compact);
+  return new QuotedPrintableState(mode, maximum).decode(
+    input,
+    true,
+    0,
+    compact
+  );
 }
 
 export function createQuotedPrintableDecoder(

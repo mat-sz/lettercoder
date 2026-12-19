@@ -20,6 +20,28 @@ The following RFCs are supported by lettercoder:
 
 ## Usage
 
+### Decoding untrusted mail
+
+After parsing the message structure, use the header and body presets to enable strict validation and limit the work per field or attachment.
+
+```ts
+import {
+  decodeMimeWords,
+  decodeTransferEncoding,
+  UNTRUSTED_BODY_OPTIONS,
+  UNTRUSTED_HEADER_OPTIONS,
+} from 'lettercoder';
+
+const subject = decodeMimeWords('=?utf-8?Q?Hello?=', UNTRUSTED_HEADER_OPTIONS);
+const bytes = decodeTransferEncoding(
+  'SGVsbG8=',
+  'base64',
+  UNTRUSTED_BODY_OPTIONS
+);
+```
+
+By default, size and word-count limits are unlimited. A large input can consume substantial CPU and memory even when it produces little output. Set both encoded and decoded limits, and apply a separate cumulative budget across parts of the same message.
+
 ### Decoding policies
 
 **Permissive mode is the default.** Pass `{ mode: 'strict' }` to reject malformed input, or `{ mode: 'permissive' }` to request recovery explicitly.
@@ -47,6 +69,12 @@ decodeTransferEncoding('YQ', 'base64', { mode: 'permissive' }); // Uint8Array [9
 ```
 
 For byte output, pass options as the second argument to the format-specific decoders. You can also pass a missing charset as `null` or `undefined` and supply options as the third argument. For text output, pass them after the charset. The same mode applies to both transfer decoding and charset conversion. With a charset, you can also pass `fallbackEncoding` or set `fatal: true` to validate text while keeping permissive transfer decoding. The streaming factories take options when you create the decoder.
+
+### Error locations
+
+Parser syntax failures throw `DecodeSyntaxError`, a subclass of `SyntaxError`. Its `code` identifies the reason, such as `BASE64_PADDING`, `QP_LINE_LENGTH`, or `MIME_WORD`. The zero-based `offset` counts bytes for byte views and UTF-16 code units for strings. Streams count from the first write, and an incomplete sequence detected at the end points to the input length.
+
+When `source` is `'input'`, the offset refers to the encoded input. A failure within a MIME word points to the start of that word. When `source` is `'output'`, the offset identifies a control character in the decoded header. Size limits, invalid argument types, unsupported charsets and charset conversion errors retain their own error types.
 
 ### String with mixed MIME words and regular words (RFC 2047)
 
@@ -82,7 +110,7 @@ For generic `UTF-16`, the decoder checks each payload for a byte order mark and 
 
 ### Header limits
 
-Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are optional nonnegative safe integers and default to unlimited. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. Use both limits when processing untrusted headers to bound scanning and charset lookup work. `UNTRUSTED_HEADER_OPTIONS` provides strict validation with limits of 8192 code units and 128 candidate words.
+Both MIME decoders accept `maxHeaderLength` in UTF-16 code units and `maxMimeWords` in candidate words. Both are optional nonnegative safe integers and default to unlimited. A word beginning with `=?` at a word boundary counts even if malformed, overlong or unsupported. With a candidate limit, `decodeMimeWord` counts candidates throughout its argument but still decodes only a single complete word. Use both limits when processing untrusted headers to bound scanning and charset lookup work. `UNTRUSTED_HEADER_OPTIONS` provides strict validation with limits of 8192 code units and 128 candidate words.
 
 ```ts
 import { decodeMimeWords } from 'lettercoder';
@@ -124,7 +152,9 @@ Unicode bidirectional controls in either plain or decoded text throw by default,
 
 ### Transfer encoding
 
-`decodeBase64`, `decodeQuotedPrintable`, and `decodeTransferEncoding` accept a string or a `Uint8Array`, including Node.js buffers and subarray views. The two format-specific decoders return a fresh `Uint8Array<ArrayBuffer>` by default and text when you supply a charset.
+`decodeBase64`, `decodeQuotedPrintable`, and `decodeTransferEncoding` accept a string or a `Uint8Array`, including Node.js buffers and subarray views. Use `new Uint8Array(buffer)` to pass an `ArrayBuffer`. Unsupported input types and detached views throw `TypeError`. Keep the bytes and view length stable until each call returns. Decoding can read the same input more than once, so synchronize writers to shared memory or pass a private copy. Identity transfers retain the original view.
+
+The two format-specific decoders return a fresh `Uint8Array<ArrayBuffer>` by default and text when you supply a charset.
 
 ```ts
 import { base64DecodedLength, decodeTransferEncoding } from 'lettercoder';
@@ -200,7 +230,7 @@ decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
 
 String input represents raw bytes. Code units above 255 throw `RangeError`. Pass a `Uint8Array` when you already have the original message bytes. The charset argument controls how the decoded bytes are read as text.
 
-Permissive text and byte output preserve hard line endings and standalone carriage returns. Strict mode requires CRLF line endings, uppercase hex escapes, and encoded lines of at most 76 characters. A final literal `=` is preserved in permissive mode and throws `SyntaxError` in strict mode. The decoder removes soft line breaks (`=\r\n`, or `=\n` in permissive mode) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
+Permissive text and byte output preserve hard line endings and standalone carriage returns. Strict mode requires CRLF line endings, uppercase hex escapes, and encoded lines of at most 76 characters before trailing transport padding. Spaces and tabs followed by content on the same line count toward the limit. The raw input budget includes all padding. A final literal `=` is preserved in permissive mode and throws `SyntaxError` in strict mode. The decoder removes soft line breaks (`=\r\n`, or `=\n` in permissive mode) and trailing transport padding. Use `=20` and `=09` to encode significant spaces and tabs at the end of a line.
 
 ```ts
 import { decodeQuotedPrintable } from 'lettercoder';
@@ -231,4 +261,4 @@ Each suite packs the library and installs the tarball into a temporary project o
 
 ## Benchmarks
 
-Run `yarn bench` to rebuild and measure Base64, quoted-printable and MIME decoding on the local Node.js runtime. The suite includes quoted-printable chunk sizes and repeated unsupported charset labels. The script reports median elapsed times, changes in ArrayBuffer memory, and retained heap after decoding subjects sliced from larger messages. Memory deltas vary with garbage collection and can be negative.
+Run `yarn bench` to rebuild and measure Base64, quoted-printable and MIME decoding on the local Node.js runtime. The suite includes wrapped Base64 at the 16 MiB preset limit, quoted-printable chunk sizes and repeated unsupported charset labels at and above cache capacity. The script reports median elapsed times, changes in ArrayBuffer memory, and retained heap after decoding subjects sliced from larger messages. Memory deltas vary with garbage collection and can be negative.

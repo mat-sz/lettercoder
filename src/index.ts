@@ -1,5 +1,6 @@
 export {
   DecodeLimitError,
+  DecodeSyntaxError,
   UNTRUSTED_BODY_OPTIONS,
   type BodyDecodeOptions,
   type DecodeMode,

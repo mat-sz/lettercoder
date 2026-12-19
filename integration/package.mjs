@@ -41,18 +41,26 @@ test('installed npm package', async t => {
     });
   }
 
-  await t.test('limit errors match across ESM and CommonJS imports', () => {
-    writeFileSync(
-      join(root, 'cross.mjs'),
-      `import assert from 'node:assert/strict';
+  await t.test(
+    'errors match across builds and cross-realm byte views work',
+    () => {
+      writeFileSync(
+        join(root, 'cross.mjs'),
+        `import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { DecodeLimitError } from 'lettercoder';
+import { runInNewContext } from 'node:vm';
+import { DecodeLimitError, DecodeSyntaxError, decodeBase64 } from 'lettercoder';
 const require = createRequire(import.meta.url);
 const cjs = require('lettercoder');
+for (const bytes of [Buffer.from('YQ=='), runInNewContext('Uint8Array.of(89,81,61,61)')])
+  assert.equal(decodeBase64(bytes, 'ascii'), 'a');
+assert.throws(() => cjs.decodeBase64('YR=='),
+  error => error instanceof DecodeSyntaxError && error.code === 'BASE64_PADDING' && error.offset === 2);
 assert.throws(() => cjs.decodeBase64('YQ==', { maxDecodedBytes: 0 }),
   error => error instanceof DecodeLimitError && error.limit === 'maxDecodedBytes');
 `
-    );
-    execFileSync(process.execPath, ['cross.mjs'], { cwd: root });
-  });
+      );
+      execFileSync(process.execPath, ['cross.mjs'], { cwd: root });
+    }
+  );
 });

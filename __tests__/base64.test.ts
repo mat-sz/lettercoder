@@ -1,4 +1,10 @@
-import { decodeBase64, decodeMimeWord, decodeMimeWords } from '../src/index.js';
+import {
+  DecodeSyntaxError,
+  DecodeLimitError,
+  decodeBase64,
+  decodeMimeWord,
+  decodeMimeWords,
+} from '../src/index.js';
 
 describe('Base64 decoding', () => {
   it('decodes wrapped MIME bodies to bytes or text', () => {
@@ -103,4 +109,83 @@ it('selects the native URL-safe alphabet and still handles mixed input', () => {
     Uint8Array.of(251, 255)
   );
   expect(() => decodeBase64('-_9=', { mode: 'strict' })).toThrow(SyntaxError);
+});
+
+describe('bounded native Base64', () => {
+  function outcome(
+    input: string,
+    maximum: number,
+    mode: 'strict' | 'permissive'
+  ) {
+    try {
+      const result = decodeBase64(input, { mode, maxDecodedBytes: maximum });
+      return { bytes: [...result], capacity: result.buffer.byteLength };
+    } catch (error) {
+      if (error instanceof DecodeSyntaxError) return [error.code, error.offset];
+      if (error instanceof DecodeLimitError)
+        return [error.limit, error.maximum];
+      throw error;
+    }
+  }
+
+  it('matches the JS fallback near the limit, including invalid suffixes', () => {
+    const cases = [
+      'YQ==',
+      'YQ== ',
+      ' YQ== ',
+      'YWJj\r\nZA==',
+      '-_8=',
+      '+_8=',
+      'YQ',
+      'YQ=',
+      'YR==',
+      'AAAA=',
+      'YQ==A',
+      'AAAA!',
+      'AAAAAAA=',
+      'AAAAA!',
+      'AAAAA',
+      'AAAA\v',
+      '    ',
+    ];
+    const run = () =>
+      cases.flatMap(input =>
+        [0, 1, 2, 3, 4, 5].flatMap(maximum => [
+          outcome(input, maximum, 'strict'),
+          outcome(input, maximum, 'permissive'),
+        ])
+      );
+    const expected = run();
+    class LegacyBytes extends Uint8Array {}
+    Object.defineProperty(LegacyBytes, 'fromBase64', { value: undefined });
+    Object.defineProperty(LegacyBytes.prototype, 'setFromBase64', {
+      value: undefined,
+    });
+    vi.stubGlobal('Uint8Array', LegacyBytes);
+    try {
+      expect(run()).toEqual(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses a bounded destination and validates the unread suffix', () => {
+    const native = vi.fn<
+      (this: Uint8Array) => { read: number; written: number }
+    >(function (this: Uint8Array) {
+      expect(this.length).toBe(3);
+      this.set([97, 98, 99]);
+      return { read: 4, written: 3 };
+    });
+    class Bytes extends Uint8Array {}
+    Object.defineProperty(Bytes.prototype, 'setFromBase64', { value: native });
+    vi.stubGlobal('Uint8Array', Bytes);
+    try {
+      expect(outcome('YWJjAAAA', 3, 'strict')).toEqual(['maxDecodedBytes', 3]);
+      expect(outcome('YWJj!!', 3, 'strict')).toEqual(['BASE64_DIGIT', 4]);
+      expect(native).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

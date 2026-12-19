@@ -1,3 +1,4 @@
+import { checkBytes } from './input.js';
 import {
   booleanOption,
   stringOption,
@@ -58,6 +59,22 @@ const utf8: Decoders = { label: 'utf-8' };
 const decoders = new Map<string, Decoders>();
 // Misses have their own budget so random charset names cannot evict decoders.
 const unsupported = new Set<string>();
+const missSlots: string[] = [];
+let replacement = 0;
+
+function rememberUnsupported(key: string) {
+  if (missSlots.length < MAX_UNSUPPORTED_LABELS) {
+    missSlots.push(key);
+  } else {
+    // Scatter evictions across slots. FIFO misses on every lookup when a
+    // repeated sequence is just one label larger than the cache.
+    replacement = (Math.imul(replacement, 1664525) + 1013904223) >>> 0;
+    const slot = Math.floor((replacement / 2 ** 32) * MAX_UNSUPPORTED_LABELS);
+    unsupported.delete(missSlots[slot]);
+    missSlots[slot] = key;
+  }
+  unsupported.add(key);
+}
 
 const ASCII_LABEL =
   /^[\t\n\f\r ]*(?:us-ascii|ascii|ansi_x3\.4-1968|iso-ir-6|csascii|us|iso646-us|ibm367|cp367)[\t\n\f\r ]*$/i;
@@ -103,11 +120,7 @@ function cachedDecoder(label: string, fatal: boolean): Decoder | null {
 
   const decoder = createDecoder(key, fatal);
   if (!decoder) {
-    if (unsupported.size >= MAX_UNSUPPORTED_LABELS) {
-      const [oldest] = unsupported;
-      unsupported.delete(oldest);
-    }
-    unsupported.add(key);
+    rememberUnsupported(key);
     return null;
   }
   // UTF-8 always has a dedicated slot.
@@ -141,6 +154,7 @@ export function decodeText(
   encoding?: string,
   options?: TextDecodeOptions
 ): string {
+  checkBytes(bytes);
   return decodeCharset(
     bytes,
     stringOption('encoding', encoding),

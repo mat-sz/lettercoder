@@ -2,11 +2,18 @@ import {
   bodyPolicy,
   checkEncodedLength,
   DecodeLimitError,
+  DecodeSyntaxError,
+  type DecodeMode,
   displayLabel,
   stringOption,
   type BodyDecodeOptions,
 } from './policy.js';
-import { codeAt, type DecodedBytes, type LettercoderInput } from './input.js';
+import {
+  checkInput,
+  codeAt,
+  type DecodedBytes,
+  type LettercoderInput,
+} from './input.js';
 import { decodeBase64Bytes } from './base64.js';
 import { decodeQuotedPrintableBytes } from './qp.js';
 import { decodeCharset, textPolicy, type TextDecodeOptions } from './text.js';
@@ -84,13 +91,21 @@ export function decodeQuotedPrintable(
   return decodeBody(input, decodeQuotedPrintableBytes, encoding, options);
 }
 
+type ByteDecoder = (
+  input: LettercoderInput,
+  mode: DecodeMode,
+  maximum: number,
+  compact?: boolean
+) => DecodedBytes;
+
 function decodeBody(
   input: LettercoderInput,
-  decode: typeof decodeQuotedPrintableBytes,
+  decode: ByteDecoder,
   encoding?: string | BodyDecodeOptions | null,
   options?: BodyDecodeOptions
 ) {
   const policy = bodyPolicy(bodyOptions(encoding, options));
+  checkInput(input);
   checkEncodedLength(input.length, policy.maxEncodedLength);
   if (typeof encoding === 'string') {
     const text = textPolicy(policy.mode, options);
@@ -120,8 +135,9 @@ function validateIdentity(input: LettercoderInput, eightBit: boolean) {
       code === 13 ||
       ++length > 998
     ) {
-      throw new SyntaxError(
-        eightBit ? 'Invalid 8bit body' : 'Invalid 7bit body'
+      throw new DecodeSyntaxError(
+        eightBit ? 'INVALID_8BIT' : 'INVALID_7BIT',
+        i
       );
     }
   }
@@ -178,6 +194,7 @@ export function decodeTransferEncoding(
     );
 
   const policy = bodyPolicy(options);
+  checkInput(input);
   checkEncodedLength(input.length, policy.maxEncodedLength);
   if (input.length > policy.maxDecodedBytes)
     throw new DecodeLimitError(policy.maxDecodedBytes);

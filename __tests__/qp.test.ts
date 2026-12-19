@@ -1,4 +1,7 @@
-import { decodeQuotedPrintable } from '../src/index.js';
+import {
+  createQuotedPrintableDecoder,
+  decodeQuotedPrintable,
+} from '../src/index.js';
 
 describe('quoted-printable transport padding', () => {
   it.each([
@@ -117,4 +120,51 @@ it('sizes large dense bodies before allocating output storage', () => {
     vi.unstubAllGlobals();
   }
   expect(allocations).toEqual([size]);
+});
+
+describe('strict transport padding at the line limit', () => {
+  const full = 'A'.repeat(76);
+  const soft = 'A'.repeat(75) + '=';
+  const options = { mode: 'strict' } as const;
+
+  it.each([
+    [full + ' \t\r\n', full + '\r\n'],
+    [full + '\t', full],
+    [soft + '  \t\r\nB', 'A'.repeat(75) + 'B'],
+    ['=41'.repeat(25) + '= \r\n=42', 'A'.repeat(25) + 'B'],
+    [' '.repeat(100) + '\r\n', '\r\n'],
+  ])('discards trailing padding at every split in %j', (input, plain) => {
+    const exact = { ...options, maxDecodedBytes: plain.length };
+    expect(decodeQuotedPrintable(input, 'ascii', exact)).toBe(plain);
+    for (let i = 0; i <= input.length; i++) {
+      const d = createQuotedPrintableDecoder(exact);
+      const bytes = Uint8Array.from([
+        ...d.write(input.slice(0, i)),
+        ...d.write(input.slice(i)),
+        ...d.end(),
+      ]);
+      expect(new TextDecoder().decode(bytes)).toBe(plain);
+    }
+  });
+
+  it.each([
+    full + ' X',
+    full + '= \r\n',
+    'A'.repeat(74) + '=41',
+    ' '.repeat(76) + 'A',
+  ])('still charges significant content in %j', input => {
+    const error = expect.objectContaining({
+      code: 'QP_LINE_LENGTH',
+      offset: 76,
+    });
+    expect(() => decodeQuotedPrintable(input, options)).toThrow(error);
+    for (let i = 0; i <= input.length; i++) {
+      const d = createQuotedPrintableDecoder(options);
+      expect(() => {
+        d.write(input.slice(0, i));
+        d.write(input.slice(i));
+        d.end();
+      }).toThrow(error);
+    }
+  });
 });

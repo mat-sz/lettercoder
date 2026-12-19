@@ -65,6 +65,15 @@ test('browser bundle of the installed package', async t => {
           if (!(error instanceof SyntaxError)) throw error;
         }
         return {
+          bounded: lib.decodeBase64('YWJj\r\nZA==', 'ascii', {
+            ...strict,
+            maxDecodedBytes: 4,
+          }),
+          padded: lib.decodeQuotedPrintable(
+            'A'.repeat(75) + '= \t\r\nB',
+            'ascii',
+            strict
+          ),
           japanese: lib.decodeMimeWord(
             '=?iso-2022-jp?B?GyRCJCIbKEI=?=',
             strict
@@ -89,6 +98,8 @@ test('browser bundle of the installed package', async t => {
         };
       });
       assert.deepEqual(result, {
+        bounded: 'abcd',
+        padded: 'A'.repeat(75) + 'B',
         japanese: 'あ',
         utf16: 'ABC',
         newlinePreserved: true,

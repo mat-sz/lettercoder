@@ -1,40 +1,58 @@
 import {
   bodyPolicy,
   DecodeLimitError,
+  DecodeSyntaxError,
   decodeMode,
   type DecodeMode,
   type DecodeOptions,
   type BodyDecodeOptions,
 } from './policy.js';
-import { codeAt, type DecodedBytes, type LettercoderInput } from './input.js';
+import {
+  checkInput,
+  codeAt,
+  type DecodedBytes,
+  type LettercoderInput,
+} from './input.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
 
 const alphabet =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const digits = new Int8Array(256).fill(-1);
+const digits = new Int8Array(128).fill(-1);
 for (let i = 0; i < alphabet.length; i++) digits[alphabet.charCodeAt(i)] = i;
 digits[45] = 62; // URL-safe '-'
 digits[95] = 63; // URL-safe '_'
 
-function isWhitespace(code: number) {
-  return code === 32 || (code >= 9 && code <= 13);
+const SPACE = -2;
+const PADDING = -3;
+for (let code = 9; code <= 13; code++) digits[code] = SPACE;
+digits[32] = SPACE;
+digits[61] = PADDING;
+
+function digitAt(input: LettercoderInput, index: number) {
+  const code = codeAt(input, index);
+  return code <= 127 ? digits[code] : -1;
 }
 
-function validatedDigitCount(
+// Without a budget this is an estimate: strict mode counts stray characters
+// without validating them. A decoder always supplies a budget, even Infinity.
+function digitCount(
   input: LettercoderInput,
   permissive: boolean,
-  maximum: number,
-  maxDigits: number
+  offset: number,
+  maximum?: number,
+  maxDigits = Infinity
 ) {
   let count = 0;
   for (let i = 0; i < input.length; i++) {
-    const code = codeAt(input, i);
-    if (code === 61) break;
-    if (!(digits[code] >= 0)) {
-      if (permissive || isWhitespace(code)) continue;
-      throw new SyntaxError('Invalid Base64 body');
+    const digit = digitAt(input, i);
+    if (digit === PADDING) break;
+    if (digit < 0) {
+      if (permissive || digit === SPACE) continue;
+      if (maximum !== undefined)
+        throw new DecodeSyntaxError('BASE64_DIGIT', offset + i);
     }
-    if (++count > maxDigits) throw new DecodeLimitError(maximum);
+    if (++count > maxDigits && maximum !== undefined)
+      throw new DecodeLimitError(maximum);
   }
   return count;
 }
@@ -44,13 +62,8 @@ export function base64DecodedLength(
   input: LettercoderInput,
   options?: DecodeOptions
 ): number {
-  const strict = decodeMode(options) === 'strict';
-  let count = 0;
-  for (let i = 0; i < input.length; i++) {
-    const code = codeAt(input, i);
-    if (code === 61) break;
-    if (strict ? !isWhitespace(code) : digits[code] >= 0) count++;
-  }
+  checkInput(input);
+  const count = digitCount(input, decodeMode(options) === 'permissive', 0);
   return Math.floor((count * 3) / 4);
 }
 
@@ -86,7 +99,7 @@ class Base64State {
   private sawNoise = false;
   private sawDigit = false;
 
-  decode(input: LettercoderInput, final: boolean): DecodedBytes {
+  decode(input: LettercoderInput, final: boolean, offset = 0): DecodedBytes {
     let { pending, bits, padding } = this;
     // Include residual bits from the previous write. Stop at the first
     // digit that would complete one byte beyond the budget.
@@ -95,18 +108,19 @@ class Base64State {
     // possible. Validate them in order without reserving any more bytes.
     const count = padding
       ? 0
-      : validatedDigitCount(
+      : digitCount(
           input,
           this.permissive,
+          offset,
           this.maximum,
           Math.floor(availableBits / 6)
         );
     const output = new Uint8Array(Math.floor((count * 6 + bits) / 8));
     let written = 0;
     for (let i = 0; i < input.length; i++) {
-      const code = codeAt(input, i);
-      if (isWhitespace(code)) continue;
-      if (code === 61) {
+      const digit = digitAt(input, i);
+      if (digit === SPACE) continue;
+      if (digit === PADDING) {
         // Two or three final digits leave four or two unused bits.
         padding++;
         if (
@@ -114,18 +128,18 @@ class Base64State {
           padding * 2 > bits ||
           !hasZeroPadBits(pending, bits)
         )
-          throw new SyntaxError('Invalid Base64 padding');
+          throw new DecodeSyntaxError('BASE64_PADDING', offset + i);
         continue;
       }
-      const digit = digits[code];
-      if (code > 127 || digit < 0) {
+      if (digit < 0) {
         if (this.permissive) {
           this.sawNoise = true;
           continue;
         }
-        throw new SyntaxError('Invalid Base64 body');
+        throw new DecodeSyntaxError('BASE64_DIGIT', offset + i);
       }
-      if (padding) throw new SyntaxError('Base64 data after padding');
+      if (padding)
+        throw new DecodeSyntaxError('BASE64_TRAILING_DATA', offset + i);
       pending = (pending << 6) | digit;
       bits += 6;
       if (bits >= 8) {
@@ -135,7 +149,7 @@ class Base64State {
     }
     if (written || bits) this.sawDigit = true;
     if (final && this.sawNoise && !this.sawDigit)
-      throw new SyntaxError('Base64 body contains no digits');
+      throw new DecodeSyntaxError('BASE64_EMPTY', offset + input.length);
     if (final && bits !== padding * 2) {
       // Only a completely omitted suffix can be recovered. A single
       // leftover digit has no byte representation in either mode.
@@ -145,7 +159,7 @@ class Base64State {
         bits === 6 ||
         !hasZeroPadBits(pending, bits)
       )
-        throw new SyntaxError('Invalid Base64 padding');
+        throw new DecodeSyntaxError('BASE64_PADDING', offset + input.length);
     }
     this.emitted += written;
     this.pending = pending;
@@ -163,27 +177,58 @@ export function createBase64Decoder(options?: BodyDecodeOptions): BodyDecoder {
   );
 }
 
+function nativeBase64(
+  raw: string,
+  maximum: number,
+  compact: boolean
+): DecodedBytes | undefined {
+  const upperBound = Math.floor((raw.length * 3) / 4);
+  const bounded = upperBound > maximum;
+  // Allow for padding and MIME wrapping near the limit. Leave much larger
+  // inputs to the counting pass, which can fail before allocating.
+  if (bounded && (!maximum || raw.length > maximum * 1.5 + 4)) return;
+  if (bounded && !('setFromBase64' in Uint8Array.prototype)) return;
+
+  const options = {
+    alphabet: raw.includes('-') || raw.includes('_') ? 'base64url' : 'base64',
+    lastChunkHandling: 'strict',
+  } as const;
+
+  if (!bounded) {
+    if (
+      'fromBase64' in Uint8Array &&
+      typeof Uint8Array.fromBase64 === 'function'
+    )
+      return Uint8Array.fromBase64(raw, options);
+    return;
+  }
+
+  const output = new Uint8Array(maximum);
+  if (
+    !('setFromBase64' in output) ||
+    typeof output.setFromBase64 !== 'function'
+  )
+    return;
+  const { read, written } = output.setFromBase64(raw, options);
+  // A full destination may leave a suffix unvalidated. Reparse partial
+  // reads to preserve limit vs. syntax error precedence.
+  if (read !== raw.length) return;
+  if (written === maximum) return output;
+  return compact ? output.slice(0, written) : output.subarray(0, written);
+}
+
 export function decodeBase64Bytes(
   raw: LettercoderInput,
   mode: DecodeMode = 'permissive',
-  maximum = Infinity
+  maximum = Infinity,
+  compact = true
 ): DecodedBytes {
-  if (
-    // Native decoding may allocate from the raw input size. Use the same
-    // counting decoder as byte input if the upper bound exceeds the limit.
-    typeof raw === 'string' &&
-    Math.floor((raw.length * 3) / 4) <= maximum &&
-    'fromBase64' in Uint8Array &&
-    typeof Uint8Array.fromBase64 === 'function'
-  ) {
+  if (typeof raw === 'string') {
     try {
-      return Uint8Array.fromBase64(raw, {
-        alphabet:
-          raw.includes('-') || raw.includes('_') ? 'base64url' : 'base64',
-        lastChunkHandling: 'strict',
-      });
+      const bytes = nativeBase64(raw, maximum, compact);
+      if (bytes) return bytes;
     } catch (error) {
-      // Mixed alphabets and permissive recovery need the JS decoder.
+      // Mixed alphabets, permissive recovery and error offsets need JS.
       if (!(error instanceof SyntaxError)) throw error;
     }
   }

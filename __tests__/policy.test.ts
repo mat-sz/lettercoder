@@ -1,4 +1,5 @@
 import {
+  DecodeSyntaxError,
   base64DecodedLength,
   createBase64Decoder,
   createQuotedPrintableDecoder,
@@ -352,5 +353,44 @@ describe('JavaScript option validation', () => {
     ]) {
       expect(run).toThrow(/x\\u000d\\u000a\\u202e[a]{60}\.\.\.$/);
     }
+  });
+});
+
+describe('syntax diagnostics', () => {
+  it('reports the cumulative input offset, including end of stream', () => {
+    const b = createBase64Decoder(strict);
+    b.write('YWJj');
+    expect(() => b.write('AA!')).toThrow(
+      expect.objectContaining({
+        name: 'DecodeSyntaxError',
+        code: 'BASE64_DIGIT',
+        source: 'input',
+        offset: 6,
+      })
+    );
+    const q = createQuotedPrintableDecoder(strict);
+    q.write('=41\r\n');
+    q.write('=A');
+    expect(() => q.end()).toThrow(
+      expect.objectContaining({ code: 'QP_INCOMPLETE', offset: 7 })
+    );
+    expect(() => decodeTransferEncoding('ok\0', '7bit', strict)).toThrow(
+      expect.objectContaining({ code: 'INVALID_7BIT', offset: 2 })
+    );
+  });
+
+  it('distinguishes encoded word starts from decoded header indices', () => {
+    expect(() => decodeMimeWords('😀 =?bad', strict)).toThrow(
+      expect.objectContaining({ code: 'MIME_WORD', offset: 3, source: 'input' })
+    );
+    expect(() => decodeMimeWords('=?ascii?Q?A?= \u202e')).toThrow(
+      expect.objectContaining({
+        code: 'HEADER_BIDI',
+        offset: 2,
+        source: 'output',
+      })
+    );
+    expect(() => decodeMimeWord('=?bad', strict)).toThrow(DecodeSyntaxError);
+    expect(() => decodeMimeWord('=?bad', strict)).toThrow(SyntaxError);
   });
 });

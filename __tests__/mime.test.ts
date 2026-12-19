@@ -1,4 +1,9 @@
-import { decodeMimeWord, decodeMimeWords, isMimeWord } from '../src/index.js';
+import {
+  decodeMimeWord,
+  decodeMimeWords,
+  isMimeWord,
+  UNTRUSTED_HEADER_OPTIONS,
+} from '../src/index.js';
 
 function expectPreservedWord(input: string) {
   expect(decodeMimeWord(input, { allowUnsafeControls: true })).toBe(input);
@@ -312,4 +317,61 @@ describe('header control policies', () => {
       ).toThrow(/ASCII mode/);
     });
   }
+});
+
+describe('header limits and presets', () => {
+  const word = '=?utf-8?Q?A?=';
+  for (const decode of [decodeMimeWord, decodeMimeWords]) {
+    it('counts candidates anywhere in ' + decode.name, () => {
+      for (const input of [
+        word + ' ' + word,
+        'plain =?bad\t' + word,
+        '=?unknown?Q?x?= ' + word,
+      ]) {
+        expect(() => decode(input, { maxMimeWords: 1 })).toThrow(
+          expect.objectContaining({ limit: 'maxMimeWords' })
+        );
+      }
+      expect(() => decode('prefix ' + word, { maxMimeWords: 0 })).toThrow(
+        /maxMimeWords/
+      );
+      expect(decode('prefix' + word, { maxMimeWords: 0 })).toBe(
+        'prefix' + word
+      );
+    });
+    it(
+      'composes the untrusted preset with current options in ' + decode.name,
+      () => {
+        const unsafe = '=?utf-8?Q?=0A?=';
+        for (const unsafeControls of ['allow', 'reject', 'preserve'] as const) {
+          const options = {
+            ...UNTRUSTED_HEADER_OPTIONS,
+            unsafeControls,
+            maxMimeWords: 1,
+            maxHeaderLength: 100,
+            rejectBidiControls: false,
+            fallbackEncoding: 'ascii',
+            allowOverlongWords: true,
+            onBidiControl: vi.fn<(codePoint: number, index: number) => void>(),
+          };
+          expect(decode(word, options)).toBe('A');
+          expect(() => decode(unsafe, options)).toThrow(SyntaxError);
+          expect(() => decode('\u202e', options)).toThrow(SyntaxError);
+          expect(options.onBidiControl).toHaveBeenCalledOnce();
+        }
+        expect(
+          decode(unsafe, {
+            ...UNTRUSTED_HEADER_OPTIONS,
+            mode: 'permissive',
+            unsafeControls: 'preserve',
+          })
+        ).toBe(unsafe);
+      }
+    );
+  }
+  it('retains the single-word contract within budget', () => {
+    const pair = word + ' ' + word;
+    expect(decodeMimeWord(pair, { maxMimeWords: 2 })).toBe(pair);
+    expect(decodeMimeWords(pair, { maxMimeWords: 2 })).toBe('AA');
+  });
 });
