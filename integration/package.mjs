@@ -49,11 +49,20 @@ test('installed npm package', async t => {
         `import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
-import { DecodeLimitError, DecodeSyntaxError, decodeBase64 } from 'lettercoder';
+import { DecodeLimitError, DecodeSyntaxError, decodeBase64, decodeText } from 'lettercoder';
 const require = createRequire(import.meta.url);
 const cjs = require('lettercoder');
 for (const bytes of [Buffer.from('YQ=='), runInNewContext('Uint8Array.of(89,81,61,61)')])
   assert.equal(decodeBase64(bytes, 'ascii'), 'a');
+assert.equal(decodeText(runInNewContext('Uint8Array.of(65,66)'), 'utf-8', { fatal: true }), 'AB');
+assert.equal(
+  decodeText(
+    runInNewContext('const v = new Uint8Array(new SharedArrayBuffer(2)); v.set([67,68]); v'),
+    'utf-8',
+    { fatal: true }
+  ),
+  'CD'
+);
 assert.throws(() => cjs.decodeBase64('YR=='),
   error => error instanceof DecodeSyntaxError && error.code === 'BASE64_PADDING' && error.offset === 2);
 assert.throws(() => cjs.decodeBase64('YQ==', { maxDecodedBytes: 0 }),

@@ -435,3 +435,50 @@ describe('MIME UTF-16 byte order', () => {
     }
   });
 });
+
+describe('SharedArrayBuffer views in decodeText', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('snapshots SharedArrayBuffer views before calling TextDecoder.decode', () => {
+    const originalDecode = TextDecoder.prototype.decode;
+    // Mirror WHATWG / browser TextDecoder, which throws TypeError on shared views.
+    vi.spyOn(TextDecoder.prototype, 'decode').mockImplementation(function (
+      this: TextDecoder,
+      input?: AllowSharedBufferSource,
+      options?: TextDecodeOptions
+    ) {
+      if (
+        input &&
+        ArrayBuffer.isView(input) &&
+        Object.prototype.toString.call(input.buffer) ===
+          '[object SharedArrayBuffer]'
+      )
+        throw new TypeError('The provided ArrayBufferView must not be shared');
+      return originalDecode.call(this, input, options);
+    });
+
+    const sab = new SharedArrayBuffer(6);
+    const full = new Uint8Array(sab);
+    full.set([0, 0x41, 0x42, 0xc3, 0xa9, 0]);
+    const view = full.subarray(1, 5);
+    expect(decodeText(view, 'utf-8', { fatal: true })).toBe('ABé');
+    expect(decodeText(full.subarray(1, 3), 'us-ascii', { fatal: false })).toBe(
+      'AB'
+    );
+    expect(decodeText(full.subarray(1, 3), 'us-ascii', { fatal: true })).toBe(
+      'AB'
+    );
+
+    const utf16 = new Uint8Array(new SharedArrayBuffer(4));
+    utf16.set([0xff, 0xfe, 0x41, 0x00]);
+    expect(decodeText(utf16, 'utf-16', { fatal: true })).toBe('A');
+
+    const bad = new Uint8Array(new SharedArrayBuffer(1));
+    bad[0] = 0xff;
+    expect(() => decodeText(bad, 'utf-8', { fatal: true })).toThrow(
+      CHARSET_DATA
+    );
+  });
+});

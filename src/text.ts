@@ -1,4 +1,4 @@
-import { checkBytes } from './input.js';
+import { checkBytes, unsharedBytes } from './input.js';
 import {
   booleanOption,
   stringOption,
@@ -197,7 +197,7 @@ export function runDecoder(
   offset = 0
 ): string {
   try {
-    return decoder.decode(bytes);
+    return decoder.decode(unsharedBytes(bytes));
   } catch (error) {
     if (fatal && error instanceof TypeError)
       throw new DecodeSyntaxError('CHARSET_DATA', offset, 'input', error);

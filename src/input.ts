@@ -32,6 +32,29 @@ export function codeAt(input: LettercoderInput, index: number): number {
 // Use the intrinsic brand getter so cross-realm views and Node buffers work
 // without trusting an object's own Symbol.toStringTag or length.
 const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  'byteLength'
+)!.get!;
+
+function isSharedBuffer(buffer: ArrayBufferLike): boolean {
+  if (buffer instanceof ArrayBuffer) return false;
+  try {
+    arrayBufferByteLength.call(buffer);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Copy a SharedArrayBuffer-backed view into a private ArrayBuffer so browser
+ * TextDecoder accepts it and multi-pass decoders see a stable snapshot.
+ */
+export function unsharedBytes(bytes: Uint8Array): Uint8Array {
+  const buffer = Reflect.get(typedArray, 'buffer', bytes) as ArrayBufferLike;
+  return isSharedBuffer(buffer) ? new Uint8Array(bytes) : bytes;
+}
 
 export function checkBytes(bytes: Uint8Array): void {
   if (
