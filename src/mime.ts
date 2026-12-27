@@ -428,7 +428,13 @@ function scanWords(
         !closesWord(input[end], strict))
     ) {
       end = start + 2;
-      while (end < input.length && !isSeparator(input, end, strict)) end++;
+      while (
+        end < input.length &&
+        !isSeparator(input, end, strict) &&
+        !closesWord(input[end], strict) &&
+        !opensWord(input[end], strict)
+      )
+        end++;
     }
     visit?.(start, end);
     start = end;

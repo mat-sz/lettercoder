@@ -137,6 +137,22 @@ describe('MIME word recovery', () => {
     ).toBe(`${failures}\r\n café  ${failures}`);
   });
 
+  it('does not let malformed words swallow delimiter-separated words', () => {
+    expect(decodeMimeWords('(=?bad),(=?utf-8?Q?ok?=)')).toBe('(=?bad),(ok)');
+    expect(decodeMimeWords('=?bad,=?utf-8?Q?ok?=')).toBe('=?bad,ok');
+    expect(decodeMimeWords('=?bad?=<a@b.com>,=?utf-8?Q?Alice?=<c@d.com>')).toBe(
+      '=?bad?=<a@b.com>,Alice<c@d.com>'
+    );
+    expect(decodeMimeWords('=?utf-8?Q?A?=x,=?utf-8?Q?B?=')).toBe(
+      '=?utf-8?Q?A?=x,B'
+    );
+    expect(decodeMimeWords('=?bad=?utf-8?Q?ok?=')).toBe('=?bad=?utf-8?Q?ok?=');
+    expect(decodeMimeWords('=?utf-8?Q?a,b?=')).toBe('a,b');
+    expect(() =>
+      decodeMimeWords('(=?bad),(=?utf-8?Q?ok?=)', { maxMimeWords: 1 })
+    ).toThrow(/maxMimeWords/);
+  });
+
   it('keeps each encoded word independent across a long folded header', () => {
     const pair = '=?utf-8?Q?A=00?=\r\n =?utf-8?B?Qg==?=';
     expect(

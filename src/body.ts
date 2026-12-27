@@ -158,6 +158,18 @@ type TransferResult<Input, Label> = Label extends 'base64' | 'quoted-printable'
     ? Input
     : Input | DecodedBytes;
 
+function isMimeWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0d || code === 0x0a;
+}
+
+function trimMimeWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isMimeWhitespace(value.charCodeAt(start))) start++;
+  while (end > start && isMimeWhitespace(value.charCodeAt(end - 1))) end--;
+  return value.slice(start, end);
+}
+
 /** Decode MIME transfer encoding only. Identity and unknown encodings pass through. */
 export function decodeTransferEncoding<T extends LettercoderInput>(
   input: T,
@@ -182,9 +194,11 @@ export function decodeTransferEncoding(
   transferEncoding?: string,
   options?: BodyDecodeOptions
 ): LettercoderInput {
+  const rawLabel = stringOption('transferEncoding', transferEncoding);
   const label =
-    stringOption('transferEncoding', transferEncoding)?.trim().toLowerCase() ||
-    '7bit';
+    (rawLabel !== undefined
+      ? trimMimeWhitespace(rawLabel).toLowerCase()
+      : '') || '7bit';
   if (label === 'base64' || label === 'quoted-printable')
     return decodeBody(
       input,

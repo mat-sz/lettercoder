@@ -76,6 +76,26 @@ describe('transfer encoding', () => {
     }
   });
 
+  it('trims only ASCII MIME whitespace on transfer encoding labels', () => {
+    expect(
+      decodeTransferEncoding('YQ==', ' \t\r\nbase64\r\n\t ', { mode: 'strict' })
+    ).toEqual(encode('a'));
+    for (const label of [
+      '\u00a0base64\u00a0',
+      '\u00a0',
+      '\ufeffbase64',
+      '\u20287bit',
+      '\vbase64',
+    ]) {
+      expect(() =>
+        decodeTransferEncoding('YQ==', label, { mode: 'strict' })
+      ).toThrow(/Unsupported transfer encoding/);
+      expect(() => decodeTransferEncoding('YQ==', label)).toThrow(
+        /Unsupported transfer encoding/
+      );
+    }
+  });
+
   it('rejects non-ASCII 7bit input in strict mode', () => {
     for (const input of ['A\u0080', 'A\ud800', Uint8Array.of(65, 128)]) {
       expect(() =>
