@@ -27,8 +27,8 @@ export interface MimeWordOptions extends DecodeOptions {
   /**
    * Reject invisible (default-ignorable) characters in the complete result,
    * such as zero-width spaces, soft hyphens, fillers and tag characters.
-   * Joiners and variation selectors are allowed after emoji and letters of
-   * non-Latin scripts, and tag characters inside subdivision flags. Bidi
+   * Joiners and variation selectors are allowed in emoji sequences and in
+   * scripts that use them, and tag characters inside subdivision flags. Bidi
    * controls have their own option. Defaults to false.
    */
   rejectInvisibleCharacters?: boolean;

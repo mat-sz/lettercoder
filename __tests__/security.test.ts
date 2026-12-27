@@ -269,14 +269,22 @@ describe('invisible characters that real text uses', () => {
     ['heart emoji', '❤\ufe0f'],
     ['skin tone and ZWJ', '👩🏽\u200d💻'],
     ['rainbow flag', '🏳\ufe0f\u200d🌈'],
+    ['couple with heart', '👩\u200d❤\ufe0f\u200d👩'],
     ['keycap', '1\ufe0f\u20e3'],
     [
       'Scotland flag',
       '🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}',
     ],
+    [
+      'numeric subdivision flag',
+      '🏴\u{e006a}\u{e0070}\u{e0031}\u{e0033}\u{e007f}',
+    ],
     ['Persian ZWNJ', 'می\u200cخواهم'],
+    ['vocalized Persian ZWNJ', 'م\u0650\u200cخواهم'],
     ['Devanagari ZWJ', 'क्\u200dष'],
+    ['Mongolian FVS', '\u1820\u180b'],
     ['ideographic variation selector', '葛\u{e0100}'],
+    ['CJK standardized variation selector', '葛\ufe00'],
   ])('allows a %s', (_name, text) => {
     expect(decodeMimeWords(text, reject)).toBe(text);
   });
@@ -289,6 +297,32 @@ describe('invisible characters that real text uses', () => {
     ['leading joiner', '\u200dpaypal', 0],
     ['tags without a flag', 'a\u{e0041}\u{e0042}', 1],
     ['tags without a cancel tag', '🏴\u{e0067}\u{e0062}', 2],
+    [
+      'tag smuggling with ASCII spaces and uppercase',
+      '🏴\u{e0048}\u{e0069}\u{e0020}\u{e0021}\u{e007f}',
+      2,
+    ],
+    [
+      'overlong lowercase tag sequence',
+      '🏴\u{e0061}\u{e0062}\u{e0063}\u{e0064}\u{e0065}\u{e0066}\u{e0067}\u{e007f}',
+      2,
+    ],
+    ['short 2-tag sequence', '🏴\u{e0067}\u{e0062}\u{e007f}', 2],
+    ['chained VS16 after emoji', '❤\ufe0f\ufe0f', 2],
+    ['ZWNJ after emoji', '❤\u200c', 1],
+    ['ZWNJ after emoji VS16', '❤\ufe0f\u200c', 2],
+    ['Mongolian FVS after emoji', '❤\u180b', 1],
+    ['chained Mongolian FVS', '\u1820\u180b\u180b', 2],
+    ['IVS after emoji', '❤\u{e0100}', 1],
+    ['chained IVS after Han', '葛\u{e0100}\u{e0100}', 3],
+    ['dangling ZWJ after emoji', '👨\u200d', 2],
+    ['emoji ZWJ before Latin text', '👨\u200dpaypal', 2],
+    ['double ZWJ between emoji', '👨\u200d\u200d👩', 2],
+    ['ZWJ after Cyrillic homoglyph', 'p\u0430\u200dypal', 2],
+    ['ZWNJ after Cyrillic homoglyph', 'p\u0430\u200cypal', 2],
+    ['Mongolian FVS after Cyrillic homoglyph', '\u0430\u180b', 1],
+    ['ZWNJ after Greek homoglyph', 'p\u03b1\u200cypal', 2],
+    ['consecutive ZWNJ in Persian', 'می\u200c\u200cخواهم', 3],
     ['Hangul filler', 'a\u3164b', 1],
   ])('rejects a %s', (_name, text, index) => {
     expect(() => decodeMimeWords(text, reject)).toThrow(
