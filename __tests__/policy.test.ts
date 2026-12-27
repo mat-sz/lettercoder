@@ -176,6 +176,23 @@ describe('quoted-printable policy', () => {
     expect(() => createQuotedPrintableDecoder(options).write('4 =')).toThrow(
       expect.objectContaining({ name: 'DecodeLimitError' })
     );
+    for (const input of ['4 =4a', '4 =\nX']) {
+      expect(() => decodeQuotedPrintable(input, options)).toThrow(
+        expect.objectContaining({ name: 'DecodeLimitError' })
+      );
+      expect(() =>
+        stream(createQuotedPrintableDecoder(options), input, 3)
+      ).toThrow(expect.objectContaining({ name: 'DecodeLimitError' }));
+    }
+    const longLower = 'A'.repeat(75) + '=aZ';
+    const lengthError = expect.objectContaining({
+      code: 'QP_LINE_LENGTH',
+      offset: 76,
+    });
+    expect(() => decodeQuotedPrintable(longLower, strict)).toThrow(lengthError);
+    expect(() =>
+      stream(createQuotedPrintableDecoder(strict), longLower, 76)
+    ).toThrow(lengthError);
   });
 
   it('never folds Unicode into the low byte', () => {
@@ -294,6 +311,8 @@ it('honors policy with nullable charset metadata and identity labels', () => {
 it('reports the first Base64 error consistently across every split', () => {
   for (const [input, mode] of [
     ['YQ==Y=', 'permissive'],
+    ['Y=AAAA', 'permissive'],
+    ['YR==AAAA', 'permissive'],
     ['YQ==!', 'strict'],
     ['!!YQ==', 'strict'],
     ['YQ=YQ', 'strict'],
@@ -418,5 +437,41 @@ describe('syntax diagnostics', () => {
     );
     expect(() => decodeMimeWord('=?bad', strict)).toThrow(DecodeSyntaxError);
     expect(() => decodeMimeWord('=?bad', strict)).toThrow(SyntaxError);
+    expect(() =>
+      decodeMimeWords('=?utf-8?Q?ok?= =?utf-8?Q?=0A?=', {
+        mode: 'permissive',
+        unsafeControls: 'reject',
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: 'HEADER_CONTROL',
+        offset: 15,
+        source: 'input',
+      })
+    );
+    expect(() =>
+      decodeMimeWords('=?utf-8?Q?=E2=80?= =?utf-8?Q?=A8?=', {
+        mode: 'permissive',
+        unsafeControls: 'reject',
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: 'HEADER_CONTROL',
+        offset: 0,
+        source: 'input',
+      })
+    );
+    expect(decodeMimeWord('plain\u00a0=?utf-8?Q?A?=', strict)).toBe(
+      'plain\u00a0=?utf-8?Q?A?='
+    );
+    expect(
+      decodeMimeWord('plain\u00a0=?utf-8?Q?A?=', {
+        ...strict,
+        maxMimeWords: Infinity,
+      })
+    ).toBe('plain\u00a0=?utf-8?Q?A?=');
+    expect(() =>
+      decodeMimeWord('=?utf-8?Q?A?=\u00a0=?utf-8?Q?B?=', strict)
+    ).toThrow(expect.objectContaining({ code: 'MIME_WORD', offset: 0 }));
   });
 });

@@ -185,8 +185,17 @@ describe('allowed charsets', () => {
   it('applies to the UTF-8 default for a missing charset', () => {
     const options = { allowedCharsets: ['us-ascii'] };
     expect(() => decodeText(new Uint8Array([65]), undefined, options)).toThrow(
-      /Disallowed encoding/
+      /Disallowed encoding: utf-8/
     );
+    expect(() => decodeText(new Uint8Array([65]), '', options)).toThrow(
+      /Disallowed encoding: utf-8/
+    );
+    expect(() =>
+      decodeText(new Uint8Array([65]), 'x-unknown', { fallbackEncoding: '' })
+    ).toThrow(/Unsupported encoding:/);
+    expect(() =>
+      decodeText(new Uint8Array([65]), undefined, { fallbackEncoding: '' })
+    ).toThrow(/Unsupported encoding:/);
     expect(decodeText(new Uint8Array([65]), 'ascii', options)).toBe('A');
     expect(
       decodeText(new Uint8Array([0, 65]), 'utf-16', {
@@ -204,6 +213,13 @@ describe('allowed charsets', () => {
     expect(() => decodeMimeWords(word, { ...options, mode: 'strict' })).toThrow(
       /Disallowed MIME charset/
     );
+    expect(() =>
+      decodeMimeWords(word, {
+        ...options,
+        mode: 'strict',
+        fallbackEncoding: 'x-typo',
+      })
+    ).toThrow(/Unsupported MIME charset/);
     expect(() =>
       decodeMimeWords('=?x-unknown?q?a?=', { ...options, mode: 'strict' })
     ).toThrow(/Unsupported MIME charset/);

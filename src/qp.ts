@@ -94,18 +94,24 @@ function hexDigit(code: number, strict: boolean, offset: number) {
   return HEX_DIGITS[code];
 }
 
+function fastHexDigit(code: number, strict: boolean) {
+  if (strict && code >= 0x61 && code <= 0x66) return -1;
+  return HEX_DIGITS[code];
+}
+
 const INCOMPLETE = -1;
 const SOFT_CRLF = -2;
 const SOFT_LF = -3;
 
-// Read a complete escape without changing the pending state. Malformed
-// sequences fall back to the same logic used for escapes split across writes.
-function readEscape(a: number, b: number, strict: boolean, offset: number) {
+// Read a complete escape without changing the pending state. Malformed or
+// strict-rejected sequences fall back to the same logic used for escapes split
+// across writes so line length, budget and syntax precedence match streaming.
+function readEscape(a: number, b: number, strict: boolean) {
   if (a === CHAR_CR && b === CHAR_LF) return SOFT_CRLF;
-  if (a === CHAR_LF) return SOFT_LF;
-  const high = hexDigit(a, strict, offset + 1);
+  if (!strict && a === CHAR_LF) return SOFT_LF;
+  const high = fastHexDigit(a, strict);
   if (!(high >= 0)) return INCOMPLETE;
-  const low = hexDigit(b, strict, offset + 2);
+  const low = fastHexDigit(b, strict);
   return low >= 0 ? (high << 4) | low : INCOMPLETE;
 }
 
@@ -136,7 +142,11 @@ class PendingOutput {
 
   release(bytes: DecodedBytes, ready: number, written: number) {
     this.length = written - ready;
-    if (ready === 0 && this.length && bytes.length <= this.length * 2) {
+    if (
+      ready === 0 &&
+      this.length &&
+      bytes.length <= Math.max(128, this.length * 2)
+    ) {
       this.tail = bytes;
       return new Uint8Array(0);
     }
@@ -239,8 +249,7 @@ class QuotedPrintableState {
           const value = readEscape(
             codeAt(input, i + 1),
             codeAt(input, i + 2),
-            this.strict,
-            offset + i
+            this.strict
           );
           if (value !== INCOMPLETE) {
             i += value === SOFT_LF ? 1 : 2;

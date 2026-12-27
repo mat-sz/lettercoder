@@ -179,10 +179,13 @@ export function getTextDecoder(
   fatal = false,
   allowed?: ReadonlySet<string>
 ): Decoder | null {
-  if (!encoding && fallback) return cachedDecoder(fallback, fatal);
+  if (!encoding && fallback !== undefined)
+    return cachedDecoder(fallback, fatal);
   let decoder = cachedDecoder(encoding || 'utf-8', fatal);
   if (decoder && allowed && !allowed.has(decoder.encoding)) decoder = null;
-  return !decoder && fallback ? cachedDecoder(fallback, fatal) : decoder;
+  return !decoder && fallback !== undefined
+    ? cachedDecoder(fallback, fatal)
+    : decoder;
 }
 
 /**
@@ -237,8 +240,14 @@ export function decodeCharset(
 ): string {
   const decoder = getTextDecoder(encoding, fallback, fatal, allowed);
   if (!decoder) {
-    const label = displayLabel(fallback || encoding || '');
-    if (!fallback && allowed && getTextDecoder(encoding, undefined))
+    const label = displayLabel(
+      fallback !== undefined ? fallback : encoding || 'utf-8'
+    );
+    if (
+      fallback === undefined &&
+      allowed &&
+      getTextDecoder(encoding, undefined)
+    )
       throw new RangeError(`Disallowed encoding: ${label}`);
     throw new RangeError(`Unsupported encoding: ${label}`);
   }

@@ -257,7 +257,9 @@ function wordBytes(
     if (!decoder) {
       if (policy.strict)
         throw new RangeError(
-          policy.allowed && getTextDecoder(word.charset, undefined, true)
+          policy.fallback === undefined &&
+            policy.allowed &&
+            getTextDecoder(word.charset, undefined, true)
             ? 'Disallowed MIME charset'
             : 'Unsupported MIME charset'
         );
@@ -312,7 +314,7 @@ function finishHeader(text: string, policy: HeaderPolicy) {
   if (policy.onBidiControl || policy.rejectBidi) {
     const index = text.search(/\p{Bidi_Control}/u);
     if (index >= 0) {
-      policy.onBidiControl?.(text.charCodeAt(index), index);
+      policy.onBidiControl?.(text.codePointAt(index)!, index);
       if (policy.rejectBidi)
         throw new DecodeSyntaxError('HEADER_BIDI', index, 'output');
     }
@@ -357,14 +359,19 @@ function isLinearWhitespace(
   return end > start;
 }
 
-function isSeparator(input: string, offset: number, strict: boolean) {
+function isSeparator(
+  input: string,
+  offset: number,
+  strict: boolean,
+  throwOnUnicode = strict
+) {
   const char = input[offset];
   if (char === ' ' || char === '\t' || char === '\r' || char === '\n')
     return true;
   if (char > ' ' && char <= '~') return false;
   if (!/\s/.test(char)) return false;
-  if (strict) throw new DecodeSyntaxError('MIME_SEPARATOR', offset);
-  return true;
+  if (throwOnUnicode) throw new DecodeSyntaxError('MIME_SEPARATOR', offset);
+  return !strict;
 }
 
 // RFC 2047 section 5 allows encoded words inside comments and in phrases,
@@ -390,12 +397,17 @@ function closesWord(char: string, strict: boolean) {
 // The end of a word shaped like "=?charset?X?text?=" starting at start, or
 // -1. Its parts cannot contain "?" or whitespace, so the third "?" must be
 // followed by "=".
-function encodedWordEnd(input: string, start: number, strict: boolean) {
+function encodedWordEnd(
+  input: string,
+  start: number,
+  strict: boolean,
+  throwOnUnicode: boolean
+) {
   let marks = 0;
   for (let i = start + 2; i < input.length; i++) {
     if (input[i] === '?') {
       if (++marks === 3) return input[i + 1] === '=' ? i + 2 : -1;
-    } else if (isSeparator(input, i, strict)) return -1;
+    } else if (isSeparator(input, i, strict, throwOnUnicode)) return -1;
   }
   return -1;
 }
@@ -408,29 +420,30 @@ function scanWords(
   { strict, maximum }: HeaderPolicy,
   visit?: (start: number, end: number) => void
 ) {
+  const throwOnUnicode = Boolean(visit) && strict;
   let count = 0;
   let start = 0;
   while ((start = input.indexOf('=?', start)) !== -1) {
     if (
       start &&
-      !isSeparator(input, start - 1, strict) &&
+      !isSeparator(input, start - 1, strict, throwOnUnicode) &&
       !opensWord(input[start - 1], strict)
     ) {
       start += 2;
       continue;
     }
     if (++count > maximum) throw new DecodeLimitError(maximum, 'maxMimeWords');
-    let end = encodedWordEnd(input, start, strict);
+    let end = encodedWordEnd(input, start, strict, throwOnUnicode);
     if (
       end === -1 ||
       (end < input.length &&
-        !isSeparator(input, end, strict) &&
+        !isSeparator(input, end, strict, throwOnUnicode) &&
         !closesWord(input[end], strict))
     ) {
       end = start + 2;
       while (
         end < input.length &&
-        !isSeparator(input, end, strict) &&
+        !isSeparator(input, end, strict, throwOnUnicode) &&
         !closesWord(input[end], strict) &&
         !opensWord(input[end], strict)
       )
@@ -470,6 +483,7 @@ export function decodeMimeWords(
   function flush() {
     const words = run;
     run = [];
+    let mergedControl = false;
     if (words.length > 1) {
       const bytes = new Uint8Array(
         words.reduce((length, word) => length + word.bytes.length, 0)
@@ -480,20 +494,26 @@ export function decodeMimeWords(
         length += word.bytes.length;
       }
       const first = words[0];
-      const merged = wordText(
-        { decoder: first.decoder, bytes },
-        policy,
-        first.start
-      );
+      let merged: string | undefined;
+      try {
+        merged = runDecoder(first.decoder, bytes, true, first.start);
+      } catch {
+        // Fall back to decoding each word separately.
+      }
       if (merged !== undefined) {
-        emit(first.start, words[words.length - 1].end, merged);
-        return;
+        if (policy.controls === 'allow' || unsafeIndex(merged) < 0) {
+          emit(first.start, words[words.length - 1].end, merged);
+          return;
+        }
+        mergedControl = true;
       }
     }
     for (const word of words) {
       const decoded = wordText(word, policy, word.start);
       if (decoded !== undefined) emit(word.start, word.end, decoded);
     }
+    if (mergedControl && policy.controls === 'reject')
+      throw new DecodeSyntaxError('HEADER_CONTROL', words[0].start);
   }
 
   scanWords(input, policy, (start, end) => {

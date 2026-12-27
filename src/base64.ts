@@ -45,6 +45,7 @@ function byteCount(
   permissive: boolean,
   offset: number,
   bits: number,
+  pending = 0,
   maximum?: number,
   maxBytes = Infinity
 ) {
@@ -53,6 +54,12 @@ function byteCount(
     const digit = digitAt(input, i);
     if (digit === PADDING) {
       if (!permissive) break;
+      if (
+        maximum !== undefined &&
+        (bits === 6 || !hasZeroPadBits(pending, bits))
+      )
+        throw new DecodeSyntaxError('BASE64_PADDING', offset + i);
+      pending = 0;
       bits = 0;
       continue;
     }
@@ -61,6 +68,7 @@ function byteCount(
       if (maximum !== undefined)
         throw new DecodeSyntaxError('BASE64_DIGIT', offset + i);
     }
+    pending = (pending << 6) | digit;
     bits += 6;
     if (bits < 8) continue;
     bits -= 8;
@@ -124,6 +132,7 @@ class Base64State {
           this.permissive,
           offset,
           bits,
+          pending,
           this.maximum,
           this.maximum - this.emitted
         );
@@ -133,10 +142,7 @@ class Base64State {
       const digit = digitAt(input, i);
       if (digit === SPACE) continue;
       if (digit === PADDING && this.permissive) {
-        // Padding ends the segment. Leftover bits must still be zero, and
-        // a single leftover digit has no byte representation.
-        if (bits === 6 || !hasZeroPadBits(pending, bits))
-          throw new DecodeSyntaxError('BASE64_PADDING', offset + i);
+        // byteCount already validated leftover bits before allocating output.
         this.sawNoise = true;
         pending = 0;
         bits = 0;

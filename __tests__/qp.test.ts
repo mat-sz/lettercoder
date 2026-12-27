@@ -136,6 +136,30 @@ it('sizes large dense bodies before allocating output storage', () => {
   expect(allocations).toEqual([size]);
 });
 
+it('reuses small pending tail buffers across single-byte whitespace writes', () => {
+  const Original = Uint8Array;
+  const allocations: number[] = [];
+  class Bytes extends Original {
+    static get [Symbol.species]() {
+      return Original;
+    }
+    constructor(length: number) {
+      if (length > 0) allocations.push(length);
+      super(length);
+    }
+  }
+  vi.stubGlobal('Uint8Array', Bytes);
+  try {
+    const decoder = createQuotedPrintableDecoder();
+    for (let i = 0; i < 64; i++) expect(decoder.write(' ')).toHaveLength(0);
+    expect([...decoder.write('X')]).toEqual([...Array(64).fill(32), 88]);
+    expect(decoder.end()).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(allocations.length).toBeLessThanOrEqual(4);
+});
+
 describe('strict transport padding at the line limit', () => {
   const full = 'A'.repeat(76);
   const soft = 'A'.repeat(75) + '=';
