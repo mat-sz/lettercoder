@@ -1,7 +1,41 @@
 import {
   createQuotedPrintableDecoder,
   decodeQuotedPrintable,
+  encodeQuotedPrintable,
 } from '../src/index.js';
+
+describe('encodeQuotedPrintable', () => {
+  it.each([
+    ['', ''],
+    ['a_b = c\t!', 'a_b =3D c\t!'],
+    ['café 👍', 'caf=C3=A9 =F0=9F=91=8D'],
+    ['\r\nx\ry\nz\r\n', '\r\nx=0Dy=0Az\r\n'],
+    ['x \r\ny\t\r\nz \t', 'x=20\r\ny=09\r\nz =09'],
+    ['a'.repeat(76) + '\r\nb', 'a'.repeat(76) + '\r\nb'],
+    ['a'.repeat(77), 'a'.repeat(75) + '=\r\naa'],
+    ['a'.repeat(73) + '=', 'a'.repeat(73) + '=3D'],
+    ['a'.repeat(73) + '=b', 'a'.repeat(73) + '=\r\n=3Db'],
+    ['a'.repeat(74) + ' ', 'a'.repeat(74) + '=\r\n=20'],
+    ['a'.repeat(74) + ' =', 'a'.repeat(74) + ' =\r\n=3D'],
+  ])('encodes %j and round-trips in strict mode', (input, expected) => {
+    const encoded = encodeQuotedPrintable(input);
+    expect(encoded).toBe(expected);
+    expect(decodeQuotedPrintable(encoded, 'utf-8', { mode: 'strict' })).toBe(
+      input
+    );
+  });
+
+  it('escapes binary line breaks and respects the byte view', () => {
+    const view = Uint8Array.of(1, 0, 13, 10, 127, 255, 2).subarray(1, -1);
+    expect(encodeQuotedPrintable(view)).toBe('=00=0D=0A=7F=FF');
+  });
+
+  it('round-trips every byte in strict mode', () => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const encoded = encodeQuotedPrintable(bytes);
+    expect(decodeQuotedPrintable(encoded, { mode: 'strict' })).toEqual(bytes);
+  });
+});
 
 describe('quoted-printable transport padding', () => {
   it.each([
