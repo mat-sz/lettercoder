@@ -11,7 +11,7 @@
 </a>
 </p>
 
-**lettercoder** is an isomorphic decoding library for e-mail related applications written in TypeScript.
+**lettercoder** is an isomorphic TypeScript library for decoding e-mail and encoding quoted-printable bodies.
 
 The following RFCs are supported by lettercoder:
 
@@ -236,6 +236,17 @@ import { decodeBase64, decodeText } from 'lettercoder';
 decodeBase64('SGVs bG8=', 'utf-8'); // Hello
 const bytes = decodeBase64('w6k='); // Uint8Array [195, 169]
 decodeText(bytes, 'x-unknown', { fallbackEncoding: 'utf-8' }); // é
+```
+
+### Encoding Quoted-Printable bodies (RFC 2045)
+
+`encodeQuotedPrintable` encodes strings as UTF-8, preserving CRLF line breaks and escaping lone CR and LF bytes. Pass a `Uint8Array` for binary data or text in another charset. In byte input, even CRLF pairs are escaped. The result uses soft breaks to keep each line within 76 characters.
+
+```ts
+import { encodeQuotedPrintable } from 'lettercoder';
+
+encodeQuotedPrintable('café = 1\r\n'); // 'caf=C3=A9 =3D 1\r\n'
+encodeQuotedPrintable(Uint8Array.of(13, 10, 255)); // '=0D=0A=FF'
 ```
 
 ### Quoted-Printable: UTF-8 (RFC 2045)

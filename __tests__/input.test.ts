@@ -8,6 +8,7 @@ import {
   decodeQuotedPrintable,
   decodeText,
   decodeTransferEncoding,
+  encodeQuotedPrintable,
   isMimeWord,
 } from '../src/index.js';
 
@@ -31,16 +32,17 @@ describe('runtime input validation', () => {
     Object.defineProperty(new Uint8Array(8), 'length', { value: 0 }),
   ];
 
-  it('rejects unsupported views and array-like objects before decoding', () => {
+  it('rejects unsupported views and array-like objects', () => {
     for (const value of invalid) {
       const input = value as Uint8Array;
-      for (const decode of [
+      for (const convert of [
         decodeText,
         decodeBase64,
         decodeQuotedPrintable,
+        encodeQuotedPrintable,
         base64DecodedLength,
       ])
-        expect(() => decode(input)).toThrow(TypeError);
+        expect(() => convert(input)).toThrow(TypeError);
       for (const label of [
         'binary',
         '7bit',
@@ -77,5 +79,6 @@ describe('runtime input validation', () => {
     structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
     expect(() => decodeBase64(bytes)).toThrow(TypeError);
     expect(() => decodeQuotedPrintable(bytes)).toThrow(TypeError);
+    expect(() => encodeQuotedPrintable(bytes)).toThrow(TypeError);
   });
 });

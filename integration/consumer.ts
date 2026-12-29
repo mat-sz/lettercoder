@@ -7,6 +7,7 @@ import {
   decodeQuotedPrintable,
   decodeTransferEncoding,
   DecodeLimitError,
+  encodeQuotedPrintable,
   type BodyDecodeOptions,
   type BodyDecoder,
   type DecodeOptions,
@@ -14,6 +15,10 @@ import {
 } from 'lettercoder';
 
 const strict: DecodeOptions = { mode: 'strict' };
+const encoded: string = encodeQuotedPrintable('café');
+if (decodeQuotedPrintable(encoded, 'utf-8', strict) !== 'café')
+  throw new Error('Failed to round-trip quoted-printable text');
+
 const view = new TextEncoder().encode('!YQ==!').subarray(1, 5);
 const text: string = decodeBase64(view, 'utf-8', strict);
 if (text !== 'a') throw new Error('Failed to decode a byte view');

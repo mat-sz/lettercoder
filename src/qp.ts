@@ -7,8 +7,10 @@ import {
 } from './policy.js';
 import { bodyDecoder, type BodyDecoder } from './stream.js';
 import {
+  checkInput,
   codeAt,
   shrink,
+  unsharedBytes,
   type DecodedBytes,
   type LettercoderInput,
 } from './input.js';
@@ -25,6 +27,50 @@ for (let i = 0; i < 10; i++) HEX_DIGITS[0x30 + i] = i;
 for (let i = 0; i < 6; i++) {
   HEX_DIGITS[0x41 + i] = 10 + i;
   HEX_DIGITS[0x61 + i] = 10 + i;
+}
+
+/** Encode UTF-8 text or binary bytes as a quoted-printable body (RFC 2045). */
+export function encodeQuotedPrintable(input: LettercoderInput): string {
+  checkInput(input);
+  const text = typeof input === 'string';
+  const bytes = text ? new TextEncoder().encode(input) : unsharedBytes(input);
+  const hardBreak = (i: number) =>
+    text && bytes[i] === CHAR_CR && bytes[i + 1] === CHAR_LF;
+  const hex = '0123456789ABCDEF';
+  const lines: string[] = [];
+  const line: string[] = [];
+  let column = 0;
+  function endLine() {
+    lines.push(line.join(''));
+    line.length = 0;
+    column = 0;
+  }
+
+  for (let i = 0; i < bytes.length; i++) {
+    if (hardBreak(i)) {
+      endLine();
+      i++;
+      continue;
+    }
+
+    const byte = bytes[i];
+    const last = i + 1 === bytes.length || hardBreak(i + 1);
+    const literal =
+      (byte > CHAR_SPACE && byte <= 0x7e && byte !== CHAR_EQUALS) ||
+      (!last && (byte === CHAR_TAB || byte === CHAR_SPACE));
+    const token = literal
+      ? String.fromCharCode(byte)
+      : '=' + hex[byte >> 4] + hex[byte & 15];
+    // Reserve column 76 for a soft break unless this ends the logical line.
+    if (column + token.length > (last ? 76 : 75)) {
+      line.push('=');
+      endLine();
+    }
+    line.push(token);
+    column += token.length;
+  }
+  endLine();
+  return lines.join('\r\n');
 }
 
 /** Decode a validated RFC 2047 Q payload. Only literal underscores mean spaces. */
